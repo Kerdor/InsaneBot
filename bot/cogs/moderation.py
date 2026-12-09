@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 import disnake
 from disnake.ext import commands
 
+from bot import embeds
+
 log = logging.getLogger("insanebot.moderation")
 
 Inter = disnake.ApplicationCommandInteraction
@@ -43,7 +45,7 @@ def parse_duration(text: str) -> timedelta | None:
 
 
 def reason_param():
-    return commands.Param("Не указана", description="Причина", max_length=400)
+    return commands.Param(None, description="Причина (необязательно)", max_length=400)
 
 
 PER_PAGE = 8
@@ -112,22 +114,15 @@ class Moderation(commands.Cog):
         return None
 
     @staticmethod
-    def _audit_reason(inter: Inter, reason: str) -> str:
-        return f"{inter.author} ({inter.author.id}): {reason}"
+    def _audit_reason(inter: Inter, reason: str | None) -> str:
+        return f"{inter.author} ({inter.author.id}): {reason or 'без причины'}"
 
-    @staticmethod
-    def _result(text: str, case_id: int, dm_ok: bool) -> str:
-        note = "" if dm_ok else " ЛС закрыты, уведомление не доставлено."
-        return f"{text} Кейс #{case_id}.{note}"
-
-    async def _dm(self, user, guild, action: str, reason: str, extra: str | None = None) -> bool:
-        embed = disnake.Embed(
-            title=f"{LABELS[action]} на сервере {guild.name}",
-            description=f"**Причина:** {reason}",
-            color=COLORS[action],
+    async def _dm(
+        self, user, guild, action: str, reason: str | None, duration=None, until=None
+    ) -> bool:
+        embed = embeds.dm_notice(
+            action, guild.name, reason, duration=duration, until=until
         )
-        if extra:
-            embed.add_field(name="Срок", value=extra)
         try:
             await user.send(embed=embed)
             return True
@@ -152,30 +147,51 @@ class Moderation(commands.Cog):
         action: str,
         user_id: int,
         moderator_id: int,
-        reason: str,
+        reason: str | None,
         extra: str | None = None,
+        duration: timedelta | None = None,
+        until=None,
+        external: bool = False,
     ) -> int:
         case_id = await self.bot.db.add_case(
             guild.id, user_id, moderator_id, action, reason, extra
         )
-        embed = disnake.Embed(
-            title=f"{LABELS[action]} · кейс #{case_id}",
-            color=COLORS[action],
-            timestamp=disnake.utils.utcnow(),
+        active_warns = None
+        if action == "warn":
+            active_warns = len(await self.bot.db.get_active_warns(guild.id, user_id))
+        embed = embeds.case_log(
+            action,
+            case_id,
+            user_id,
+            moderator_id,
+            reason,
+            duration=duration,
+            until=until,
+            active_warns=active_warns,
+            external=external,
         )
-        embed.add_field(name="Участник", value=f"<@{user_id}> (`{user_id}`)", inline=True)
-        embed.add_field(name="Модератор", value=f"<@{moderator_id}>", inline=True)
-        if extra:
-            embed.add_field(name="Срок", value=extra, inline=True)
-        embed.add_field(name="Причина", value=reason, inline=False)
         await self._log(guild, embed)
         return case_id
 
     async def _record(
-        self, inter: Inter, action: str, user_id: int, reason: str, extra: str | None = None
+        self,
+        inter: Inter,
+        action: str,
+        user_id: int,
+        reason: str | None,
+        extra: str | None = None,
+        duration: timedelta | None = None,
+        until=None,
     ) -> int:
         return await self._record_raw(
-            inter.guild, action, user_id, inter.author.id, reason, extra
+            inter.guild,
+            action,
+            user_id,
+            inter.author.id,
+            reason,
+            extra,
+            duration=duration,
+            until=until,
         )
 
     async def _find_audit_entry(
@@ -237,10 +253,12 @@ class Moderation(commands.Cog):
         if member:
             problem = self._check_hierarchy(inter, member)
             if problem:
-                await inter.response.send_message(problem, ephemeral=True)
+                await inter.response.send_message(embed=embeds.error(problem), ephemeral=True)
                 return
         elif user.id == inter.author.id:
-            await inter.response.send_message("Нельзя применить это к себе.", ephemeral=True)
+            await inter.response.send_message(
+                embed=embeds.error("Нельзя применить это к себе."), ephemeral=True
+            )
             return
 
         await inter.response.defer(ephemeral=True)
@@ -248,11 +266,13 @@ class Moderation(commands.Cog):
         try:
             await inter.guild.ban(user, reason=self._audit_reason(inter, reason))
         except disnake.Forbidden:
-            await inter.edit_original_response(content="Не хватает прав, чтобы забанить этого пользователя.")
+            await inter.edit_original_response(
+                embed=embeds.error("Не хватает прав, чтобы забанить этого пользователя.")
+            )
             return
         case_id = await self._record(inter, "ban", user.id, reason)
         await inter.edit_original_response(
-            content=self._result(f"Забанен: {user.mention}.", case_id, dm_ok)
+            embed=embeds.mod_reply("ban", user.id, case_id, dm_ok=dm_ok)
         )
 
     @commands.slash_command(description="Разбанить пользователя по ID")
@@ -266,17 +286,23 @@ class Moderation(commands.Cog):
         reason: str = reason_param(),
     ):
         if not (user_id.isascii() and user_id.isdigit()):
-            await inter.response.send_message("ID должен состоять только из цифр.", ephemeral=True)
+            await inter.response.send_message(
+                embed=embeds.error("ID должен состоять только из цифр."), ephemeral=True
+            )
             return
         uid = int(user_id)
         await inter.response.defer(ephemeral=True)
         try:
             await inter.guild.unban(disnake.Object(id=uid), reason=self._audit_reason(inter, reason))
         except disnake.NotFound:
-            await inter.edit_original_response(content="Этот пользователь не в бане.")
+            await inter.edit_original_response(
+                embed=embeds.error("Этот пользователь не в бане.")
+            )
             return
         case_id = await self._record(inter, "unban", uid, reason)
-        await inter.edit_original_response(content=f"Разбанен: <@{uid}>. Кейс #{case_id}.")
+        await inter.edit_original_response(
+            embed=embeds.mod_reply("unban", uid, case_id)
+        )
 
     @commands.slash_command(description="Выгнать участника с сервера")
     @commands.default_member_permissions(kick_members=True)
@@ -290,7 +316,7 @@ class Moderation(commands.Cog):
     ):
         problem = self._check_hierarchy(inter, member)
         if problem:
-            await inter.response.send_message(problem, ephemeral=True)
+            await inter.response.send_message(embed=embeds.error(problem), ephemeral=True)
             return
 
         await inter.response.defer(ephemeral=True)
@@ -298,11 +324,13 @@ class Moderation(commands.Cog):
         try:
             await member.kick(reason=self._audit_reason(inter, reason))
         except disnake.Forbidden:
-            await inter.edit_original_response(content="Не хватает прав, чтобы выгнать этого участника.")
+            await inter.edit_original_response(
+                embed=embeds.error("Не хватает прав, чтобы выгнать этого участника.")
+            )
             return
         case_id = await self._record(inter, "kick", member.id, reason)
         await inter.edit_original_response(
-            content=self._result(f"Выгнан: {member.mention}.", case_id, dm_ok)
+            embed=embeds.mod_reply("kick", member.id, case_id, dm_ok=dm_ok)
         )
 
     @commands.slash_command(description="Выдать мут (тайм-аут)")
@@ -319,27 +347,38 @@ class Moderation(commands.Cog):
         delta = parse_duration(duration)
         if delta is None:
             await inter.response.send_message(
-                "Неверный срок. Формат: `30m`, `2h`, `7d` (s, m, h, d), максимум 28d.",
+                embed=embeds.error(
+                    "Неверный срок. Формат: `30m`, `2h`, `7d` (s, m, h, d), максимум 28d."
+                ),
                 ephemeral=True,
             )
             return
         problem = self._check_hierarchy(inter, member)
         if problem:
-            await inter.response.send_message(problem, ephemeral=True)
+            await inter.response.send_message(embed=embeds.error(problem), ephemeral=True)
             return
 
         await inter.response.defer(ephemeral=True)
-        dm_ok = await self._dm(member, inter.guild, "timeout", reason, extra=duration)
+        until = disnake.utils.utcnow() + delta
+        dm_ok = await self._dm(
+            member, inter.guild, "timeout", reason, duration=delta, until=until
+        )
         try:
             await member.timeout(duration=delta, reason=self._audit_reason(inter, reason))
         except disnake.Forbidden:
             await inter.edit_original_response(
-                content="Не хватает прав. Администраторам мут выдать нельзя."
+                embed=embeds.error("Не хватает прав. Администраторам мут выдать нельзя.")
             )
             return
-        case_id = await self._record(inter, "timeout", member.id, reason, extra=duration)
+        case_id = await self._record(
+            inter, "timeout", member.id, reason,
+            extra=duration, duration=delta, until=until,
+        )
         await inter.edit_original_response(
-            content=self._result(f"Мут на {duration}: {member.mention}.", case_id, dm_ok)
+            embed=embeds.mod_reply(
+                "timeout", member.id, case_id,
+                detail=embeds.fmt_duration(int(delta.total_seconds())), dm_ok=dm_ok,
+            )
         )
 
     @commands.slash_command(description="Выдать предупреждение")
@@ -353,7 +392,7 @@ class Moderation(commands.Cog):
     ):
         problem = self._check_hierarchy(inter, member)
         if problem:
-            await inter.response.send_message(problem, ephemeral=True)
+            await inter.response.send_message(embed=embeds.error(problem), ephemeral=True)
             return
 
         await inter.response.defer(ephemeral=True)
@@ -361,8 +400,8 @@ class Moderation(commands.Cog):
         dm_ok = await self._dm(member, inter.guild, "warn", reason)
         count = len(await self.bot.db.get_active_warns(inter.guild.id, member.id))
         await inter.edit_original_response(
-            content=self._result(
-                f"Предупреждение выдано: {member.mention} (активных: {count}).", case_id, dm_ok
+            embed=embeds.mod_reply(
+                "warn", member.id, case_id, detail=f"активных: {count}", dm_ok=dm_ok
             )
         )
 

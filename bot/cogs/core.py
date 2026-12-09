@@ -3,6 +3,8 @@ import logging
 import disnake
 from disnake.ext import commands
 
+from bot import embeds
+
 log = logging.getLogger("insanebot.core")
 
 
@@ -32,10 +34,11 @@ class Core(commands.Cog):
             )
             text = "Что-то пошло не так. Я уже записал ошибку в лог."
 
+        embed = embeds.error(text)
         if inter.response.is_done():
-            await inter.followup.send(text, ephemeral=True)
+            await inter.followup.send(embed=embed, ephemeral=True)
         else:
-            await inter.response.send_message(text, ephemeral=True)
+            await inter.response.send_message(embed=embed, ephemeral=True)
 
 
 def setup(bot: commands.InteractionBot):
