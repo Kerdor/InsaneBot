@@ -22,6 +22,8 @@ class Core(commands.Cog):
     ):
         if isinstance(error, commands.MissingPermissions):
             text = "У тебя недостаточно прав для этой команды."
+        elif isinstance(error, commands.BotMissingPermissions):
+            text = "У бота не хватает прав для этой команды. Проверь его роль."
         elif isinstance(error, commands.CommandOnCooldown):
             text = f"Подожди {error.retry_after:.0f} с перед повтором."
         else:
