@@ -284,7 +284,7 @@ def dm_notice(
     if hint:
         lines.append(hint)
     if case_id is not None:
-        lines.append(f"-# Кейс #{case_id}")
+        lines.append(f"**Кейс** {ARROW} `#{case_id}`")
     return _embed(
         action,
         title=f"{ICONS[action]} {DM_TITLES[action]} на сервере «{guild_name}»",

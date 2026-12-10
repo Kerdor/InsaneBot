@@ -51,7 +51,7 @@ class Database:
         user_id: int,
         moderator_id: int,
         action: str,
-        reason: str,
+        reason: str | None,
         extra: str | None = None,
     ) -> int:
         cur = await self.conn.execute(
@@ -79,6 +79,39 @@ class Database:
         ) as cur:
             row = await cur.fetchone()
         return row["n"]
+
+    async def get_case(self, guild_id: int, case_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM mod_cases WHERE id = ? AND guild_id = ?",
+            (case_id, guild_id),
+        ) as cur:
+            return await cur.fetchone()
+
+    async def delete_case(self, guild_id: int, case_id: int) -> None:
+        """Откат кейса, если само наказание не удалось."""
+        await self.conn.execute(
+            "DELETE FROM mod_cases WHERE id = ? AND guild_id = ?",
+            (case_id, guild_id),
+        )
+        await self.conn.commit()
+
+    async def count_by_action(self, guild_id: int, user_id: int) -> dict:
+        """Счётчики по типам для шапки истории + число активных варнов."""
+        async with self.conn.execute(
+            "SELECT action, COUNT(*) AS n FROM mod_cases "
+            "WHERE guild_id = ? AND user_id = ? GROUP BY action",
+            (guild_id, user_id),
+        ) as cur:
+            rows = await cur.fetchall()
+        stats = {row["action"]: row["n"] for row in rows}
+        async with self.conn.execute(
+            "SELECT COUNT(*) AS n FROM mod_cases WHERE guild_id = ? AND user_id = ? "
+            "AND action = 'warn' AND active = 1",
+            (guild_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+        stats["active_warns"] = row["n"]
+        return stats
 
     async def get_active_warns(self, guild_id: int, user_id: int):
         async with self.conn.execute(
