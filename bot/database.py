@@ -43,6 +43,65 @@ class Database:
         await self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mod_cases_user ON mod_cases (guild_id, user_id)"
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_forums (
+                guild_id INTEGER PRIMARY KEY,
+                forum_id INTEGER NOT NULL
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_threads (
+                guild_id INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                thread_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, category)
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS name_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                value TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        await self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_name_history_user "
+            "ON name_history (guild_id, user_id, kind)"
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_ignored_channels (
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, channel_id)
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stored_messages (
+                message_id INTEGER PRIMARY KEY,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                author_id INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                attachments TEXT,
+                created_ts INTEGER NOT NULL
+            )
+            """
+        )
+        await self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stored_messages_ts ON stored_messages (created_ts)"
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -145,6 +204,164 @@ class Database:
         ) as cur:
             row = await cur.fetchone()
         return row["log_channel_id"] if row else None
+
+    async def set_log_forum(self, guild_id: int, forum_id: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO log_forums (guild_id, forum_id) VALUES (?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET forum_id = excluded.forum_id",
+            (guild_id, forum_id),
+        )
+        await self.conn.commit()
+
+    async def get_log_forum(self, guild_id: int) -> int | None:
+        async with self.conn.execute(
+            "SELECT forum_id FROM log_forums WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return row["forum_id"] if row else None
+
+    async def set_log_thread(self, guild_id: int, category: str, thread_id: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO log_threads (guild_id, category, thread_id) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, category) DO UPDATE SET thread_id = excluded.thread_id",
+            (guild_id, category, thread_id),
+        )
+        await self.conn.commit()
+
+    async def get_log_thread(self, guild_id: int, category: str) -> int | None:
+        async with self.conn.execute(
+            "SELECT thread_id FROM log_threads WHERE guild_id = ? AND category = ?",
+            (guild_id, category),
+        ) as cur:
+            row = await cur.fetchone()
+        return row["thread_id"] if row else None
+
+    async def get_log_threads(self, guild_id: int) -> dict:
+        async with self.conn.execute(
+            "SELECT category, thread_id FROM log_threads WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["category"]: row["thread_id"] for row in rows}
+
+    async def delete_log_thread(self, guild_id: int, category: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM log_threads WHERE guild_id = ? AND category = ?",
+            (guild_id, category),
+        )
+        await self.conn.commit()
+
+    async def clear_log_threads(self, guild_id: int) -> None:
+        await self.conn.execute(
+            "DELETE FROM log_threads WHERE guild_id = ?", (guild_id,)
+        )
+        await self.conn.commit()
+
+    async def add_name(
+        self, guild_id: int, user_id: int, kind: str, value: str | None, seed: bool = False
+    ) -> None:
+        """kind: nick / display / username. seed=True: значение известно, а дата нет."""
+        if seed:
+            await self.conn.execute(
+                "INSERT INTO name_history (guild_id, user_id, kind, value, created_at) "
+                "VALUES (?, ?, ?, ?, NULL)",
+                (guild_id, user_id, kind, value),
+            )
+        else:
+            await self.conn.execute(
+                "INSERT INTO name_history (guild_id, user_id, kind, value) VALUES (?, ?, ?, ?)",
+                (guild_id, user_id, kind, value),
+            )
+        # храним последние 50 значений каждого типа, чтобы таблица не росла бесконечно
+        await self.conn.execute(
+            "DELETE FROM name_history WHERE guild_id = ? AND user_id = ? AND kind = ? "
+            "AND id NOT IN (SELECT id FROM name_history WHERE guild_id = ? AND user_id = ? "
+            "AND kind = ? ORDER BY id DESC LIMIT 50)",
+            (guild_id, user_id, kind, guild_id, user_id, kind),
+        )
+        await self.conn.commit()
+
+    async def get_last_name(self, guild_id: int, user_id: int, kind: str):
+        async with self.conn.execute(
+            "SELECT * FROM name_history WHERE guild_id = ? AND user_id = ? AND kind = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (guild_id, user_id, kind),
+        ) as cur:
+            return await cur.fetchone()
+
+    async def get_names(self, guild_id: int, user_id: int, kind: str, limit: int = 10):
+        async with self.conn.execute(
+            "SELECT * FROM name_history WHERE guild_id = ? AND user_id = ? AND kind = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (guild_id, user_id, kind, limit),
+        ) as cur:
+            return await cur.fetchall()
+
+    async def add_ignored_channel(self, guild_id: int, channel_id: int) -> None:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO log_ignored_channels (guild_id, channel_id) VALUES (?, ?)",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+
+    async def remove_ignored_channel(self, guild_id: int, channel_id: int) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM log_ignored_channels WHERE guild_id = ? AND channel_id = ?",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def get_ignored_channels(self, guild_id: int) -> set[int]:
+        async with self.conn.execute(
+            "SELECT channel_id FROM log_ignored_channels WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["channel_id"] for row in rows}
+
+    async def add_stored_messages(self, rows: list[dict]) -> None:
+        await self.conn.executemany(
+            "INSERT OR REPLACE INTO stored_messages "
+            "(message_id, guild_id, channel_id, author_id, content, attachments, created_ts) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r["message_id"], r["guild_id"], r["channel_id"], r["author_id"],
+                    r["content"], r["attachments"], r["created_ts"],
+                )
+                for r in rows
+            ],
+        )
+        await self.conn.commit()
+
+    async def get_stored_message(self, message_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM stored_messages WHERE message_id = ?", (message_id,)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def update_stored_message(self, message_id: int, content: str) -> None:
+        await self.conn.execute(
+            "UPDATE stored_messages SET content = ? WHERE message_id = ?",
+            (content, message_id),
+        )
+        await self.conn.commit()
+
+    async def delete_stored_messages(self, message_ids: list[int]) -> None:
+        ids = list(message_ids)
+        for i in range(0, len(ids), 500):  # лимит SQLite на число параметров
+            chunk = ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))  # в запрос попадают только знаки ?
+            await self.conn.execute(
+                f"DELETE FROM stored_messages WHERE message_id IN ({marks})", chunk
+            )
+        await self.conn.commit()
+
+    async def purge_stored_messages(self, older_than_ts: int) -> int:
+        cur = await self.conn.execute(
+            "DELETE FROM stored_messages WHERE created_ts < ?", (older_than_ts,)
+        )
+        await self.conn.commit()
+        return cur.rowcount
 
     async def close(self) -> None:
         if self.conn:

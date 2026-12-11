@@ -25,6 +25,10 @@ PALETTE = {
     "success": 0x4F9D69,
     "info": 0x3F6C8F,  # фирменный акцент
     "error": 0x4A4A55,
+    "join": 0x4F9D69,    # вход
+    "leave": 0x7A7F8C,   # обычный выход, нейтральный серый
+    "change": 0x3F6C8F,  # ник, роли, профиль
+    "delete": 0x9C5B4A,  # удаление сообщений
 }
 
 ICONS = {
@@ -36,6 +40,13 @@ ICONS = {
     "success": "✅",
     "info": "ℹ️",
     "error": "❗",
+    "join": "📥",
+    "leave": "📤",
+    "nick": "✏️",
+    "roles": "🎭",
+    "profile": "🪪",
+    "delete": "🗑️",
+    "edit": "📝",
 }
 
 LABELS = {
@@ -329,3 +340,204 @@ def event_log(title: str, description: str, kind: str = "info") -> disnake.Embed
     embed = _embed(kind, title=title, description=_fit(description))
     embed.timestamp = disnake.utils.utcnow()
     return embed
+
+
+# ---------- логи участников ----------
+def _event(kind: str, title: str, lines: list[str], user=None) -> disnake.Embed:
+    embed = _embed(kind, title=title, description=_fit("\n".join(lines)))
+    embed.timestamp = disnake.utils.utcnow()
+    if user is not None:
+        embed.set_author(name=str(user), icon_url=user.display_avatar.url)
+    return embed
+
+
+def _role_mentions(role_ids, limit: int = 15) -> str:
+    shown = " ".join(f"<@&{rid}>" for rid in role_ids[:limit])
+    if len(role_ids) > limit:
+        shown += f" и ещё {len(role_ids) - limit}"
+    return shown
+
+
+def _val(text: str | None, limit: int = 100) -> str:
+    return clean(text, limit) if text else "*нет*"
+
+
+def member_join(member, *, new_account: bool, member_count: int | None = None) -> disnake.Embed:
+    created = member.created_at
+    lines = [
+        f"**{'Бот' if member.bot else 'Участник'}** {ARROW} {member.mention}",
+        f"**Аккаунт создан** {ARROW} {ts(created, 'D')} ({ts(created, 'R')})",
+    ]
+    if new_account:
+        lines.append(f"{ICONS['warn']} **Новый аккаунт**")
+    meta = [f"ID {member.id}"]
+    if member_count:
+        meta.append(f"участников: {member_count}")
+    lines.append("-# " + " · ".join(meta))
+    title = "Добавлен бот" if member.bot else "Вход на сервер"
+    return _event("warn" if new_account else "join", f"{ICONS['join']} {title}", lines, member)
+
+
+def member_leave(user, *, role_ids=(), joined_at=None, action=None, moderator_id=None) -> disnake.Embed:
+    """action: None (сам вышел), 'kick' или 'ban'."""
+    titles = {None: "Покинул сервер", "kick": "Выгнан с сервера", "ban": "Забанен"}
+    lines = [f"**Участник** {ARROW} {user.mention}"]
+    if joined_at:
+        lines.append(f"**На сервере с** {ARROW} {ts(joined_at, 'D')} ({ts(joined_at, 'R')})")
+    if role_ids:
+        lines.append(f"**Роли** {ARROW} {_role_mentions(list(role_ids))}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    meta = [f"ID {user.id}"]
+    if action:
+        meta.insert(0, "подробности в ветке «Модерация»")
+    lines.append("-# " + " · ".join(meta))
+    icon = ICONS[action] if action else ICONS["leave"]
+    return _event(action or "leave", f"{icon} {titles[action]}", lines, user)
+
+
+def member_nick(member, old: str | None, new: str | None, *, moderator_id=None) -> disnake.Embed:
+    lines = [
+        f"**Участник** {ARROW} {member.mention}",
+        f"**Было** {ARROW} {_val(old)}",
+        f"**Стало** {ARROW} {_val(new)}",
+    ]
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {member.id}")
+    return _event("change", f"{ICONS['nick']} Смена ника", lines, member)
+
+
+def member_roles(member, added_ids, removed_ids, *, moderator_id=None) -> disnake.Embed:
+    lines = [f"**Участник** {ARROW} {member.mention}"]
+    if added_ids:
+        lines.append(f"**Выданы** {ARROW} {_role_mentions(list(added_ids))}")
+    if removed_ids:
+        lines.append(f"**Сняты** {ARROW} {_role_mentions(list(removed_ids))}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {member.id}")
+    return _event("change", f"{ICONS['roles']} Изменены роли", lines, member)
+
+
+def user_profile(
+    user, *, name=None, display_name=None, avatar_changed: bool = False, old_avatar_url=None
+) -> disnake.Embed:
+    """name и display_name: кортежи (было, стало) или None."""
+    lines = [f"**Участник** {ARROW} {user.mention}"]
+    if name:
+        lines.append(f"**Имя пользователя** {ARROW} {_val(name[0])} → {_val(name[1])}")
+    if display_name:
+        lines.append(f"**Отображаемое имя** {ARROW} {_val(display_name[0])} → {_val(display_name[1])}")
+    if avatar_changed:
+        old = f" ([прежний]({old_avatar_url}))" if old_avatar_url else ""
+        lines.append(f"**Аватар** {ARROW} изменён{old}")
+    lines.append(f"-# ID {user.id}")
+    embed = _event("change", f"{ICONS['profile']} Изменён профиль", lines, user)
+    if avatar_changed:
+        embed.set_thumbnail(url=user.display_avatar.url)
+    return embed
+
+NAME_KINDS = (
+    ("nick", "Серверные ники"),
+    ("display", "Отображаемые имена"),
+    ("username", "Имена пользователя"),
+)
+
+
+def names_history(user, uid: int, groups: dict) -> disnake.Embed:
+    """/names: groups = {'nick': [строки БД], 'display': [...], 'username': [...]}."""
+    blocks = []
+    for kind, title in NAME_KINDS:
+        rows = groups.get(kind) or []
+        if not rows:
+            continue
+        lines = [f"**{title}**"]
+        for row in rows:
+            if row["created_at"] is None:
+                when = "раньше"  # первое значение до наблюдения, даты нет
+            else:
+                created = _created(row)
+                when = f"{ts(created, 'd')} {ts(created, 't')}"
+            value = row["value"]
+            if value:
+                text = clean(value, 60)
+            else:
+                text = "*без ника*" if kind == "nick" else "*нет*"
+            lines.append(f"{when} {ARROW} {text}")
+        blocks.append("\n".join(lines))
+    blocks.append(f"-# ID {uid}")
+    embed = _embed(
+        "info",
+        title=f"{ICONS['profile']} Прежние имена",
+        description=_fit("\n\n".join(blocks)),
+    )
+    if user is not None:
+        embed.set_author(name=str(user), icon_url=user.display_avatar.url)
+    else:
+        embed.set_author(name=f"ID {uid}")
+    return embed
+
+
+# ---------- логи чата ----------
+def message_deleted(
+    *,
+    author=None,
+    author_id: int | None = None,
+    channel_id: int,
+    message_id: int,
+    content: str | None,
+    attachment_names=(),
+    sent_at=None,
+    moderator_id=None,
+) -> disnake.Embed:
+    """content=None: текст недоступен (не было ни в кеше, ни в хранилище)."""
+    if author is not None:
+        author_id = author.id
+    lines = [
+        f"**Автор** {ARROW} " + (f"<@{author_id}>" if author_id else "*неизвестен*"),
+        f"**Канал** {ARROW} <#{channel_id}>",
+    ]
+    if sent_at:
+        lines.append(f"**Отправлено** {ARROW} {ts(sent_at)} ({ts(sent_at, 'R')})")
+    if moderator_id:
+        lines.append(f"**Удалил** {ARROW} <@{moderator_id}> (по журналу аудита)")
+    names = list(attachment_names)
+    if names:
+        shown = ", ".join(clean(n, 40) for n in names[:5])
+        if len(names) > 5:
+            shown += f" и ещё {len(names) - 5}"
+        lines.append(f"**Вложения** {ARROW} {shown}")
+    if content is None:
+        lines.append("*Текст недоступен: сообщение слишком старое или написано, пока бот был выключен.*")
+    elif content.strip():
+        lines.append(quote(clean(content, 1000)))
+    meta = [f"ID сообщения {message_id}"]
+    if author_id:
+        meta.append(f"автор {author_id}")
+    lines.append("-# " + " · ".join(meta))
+    return _event("delete", f"{ICONS['delete']} Сообщение удалено", lines, author)
+
+def message_edited(author, channel_id: int, jump_url: str, before: str, after: str) -> disnake.Embed:
+    def block(text: str) -> str:
+        return quote(clean(text, 900)) if text.strip() else "> *пусто*"
+
+    lines = [
+        f"**Автор** {ARROW} {author.mention}",
+        f"**Канал** {ARROW} <#{channel_id}> · [к сообщению]({jump_url})",
+        "**Было**",
+        block(before),
+        "**Стало**",
+        block(after),
+        f"-# ID {author.id}",
+    ]
+    return _event("change", f"{ICONS['edit']} Сообщение изменено", lines, author)
+
+
+def messages_bulk_deleted(channel_id: int, count: int, cached_count: int) -> disnake.Embed:
+    lines = [
+        f"**Канал** {ARROW} <#{channel_id}>",
+        f"**Удалено** {ARROW} {count}",
+        f"-# в кеше бота: {cached_count}, содержимое не логируется",
+    ]
+    return _event("delete", f"{ICONS['delete']} Массовое удаление", lines)

@@ -17,7 +17,13 @@ class InsaneBot(commands.InteractionBot):
     def __init__(self):
         intents = disnake.Intents.default()
         intents.members = True  # привилегированный, включается в Developer Portal
-        super().__init__(intents=intents, test_guilds=config.GUILD_IDS or None)
+        intents.message_content = True  # привилегированный: текст сообщений для логов чата
+        # кеш сообщений: из него берём текст удалённых и изменённых сообщений
+        super().__init__(
+            intents=intents,
+            test_guilds=config.GUILD_IDS or None,
+            max_messages=5000,
+        )
         self.db = Database(config.DB_PATH)
         self.load_extensions("bot/cogs")
 

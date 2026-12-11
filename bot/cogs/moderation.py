@@ -121,16 +121,12 @@ class Moderation(commands.Cog):
             return False
 
     async def _log(self, guild: disnake.Guild, embed: disnake.Embed) -> None:
-        channel_id = await self.bot.db.get_log_channel(guild.id)
-        if not channel_id:
+        """Лог модерации уходит в ветку «Модерация» форума логов."""
+        logs = getattr(self.bot, "logs", None)
+        if logs is None:
+            log.warning("Модуль логов не загружен, запись пропущена")
             return
-        channel = guild.get_channel(channel_id)
-        if channel is None:
-            return
-        try:
-            await channel.send(embed=embed)
-        except disnake.HTTPException:
-            log.warning("Не удалось отправить лог в канал %s", channel_id)
+        logs.send(guild, "moderation", embed)
 
     async def _log_case(
         self,
@@ -546,27 +542,7 @@ class Moderation(commands.Cog):
         )
         await self._log(inter.guild, embed)
 
-    @commands.slash_command(description="Задать канал логов модерации")
-    @commands.default_member_permissions(manage_guild=True)
-    @commands.has_permissions(manage_guild=True)
-    async def setlogchannel(
-        self,
-        inter: Inter,
-        channel: disnake.TextChannel = commands.Param(description="Канал для логов"),
-    ):
-        perms = channel.permissions_for(inter.guild.me)
-        if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            await inter.response.send_message(
-                embed=embeds.error(
-                    "У бота нет прав в этом канале. Нужны: просмотр, отправка сообщений, встраивание ссылок."
-                ),
-                ephemeral=True,
-            )
-            return
-        await self.bot.db.set_log_channel(inter.guild.id, channel.id)
-        await inter.response.send_message(
-            embed=embeds.notice(f"Канал логов: {channel.mention}"), ephemeral=True
-        )
+
 
     # ---------- ручные наказания (через интерфейс Discord и других ботов) ----------
 
