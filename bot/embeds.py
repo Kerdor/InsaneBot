@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 import disnake
 
+from bot import perms
+
 # ---------- стиль ----------
 FOOTER = "InsaneBot"
 ARROW = "▸"  # если на телефоне съезжает, заменить на "·" или "—"
@@ -29,6 +31,7 @@ PALETTE = {
     "leave": 0x7A7F8C,   # обычный выход, нейтральный серый
     "change": 0x3F6C8F,  # ник, роли, профиль
     "delete": 0x9C5B4A,  # удаление сообщений
+    "danger": 0xC2453A,  # опасные права роли
 }
 
 ICONS = {
@@ -51,6 +54,8 @@ ICONS = {
     "move": "🔀",
     "mute": "🎙️",
     "deaf": "🎧",
+    "channel": "📁",
+    "role": "🏷️",
 }
 
 LABELS = {
@@ -592,3 +597,156 @@ def voice_restrict(member, what: str, enabled: bool, channel=None, *, moderator_
         lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
     lines.append(f"-# ID {member.id}")
     return _event("timeout" if enabled else "change", f"{ICONS[what]} {title}", lines, member)
+
+
+# ---------- логи сервера: каналы и роли ----------
+CHANNEL_KINDS = {
+    "text": "текстовый",
+    "voice": "голосовой",
+    "category": "категория",
+    "news": "новостной",
+    "stage_voice": "трибуна",
+    "forum": "форум",
+    "media": "медиа",
+}
+
+CHANGE_LABELS = {
+    "name": "Название",
+    "topic": "Тема",
+    "slowmode": "Медленный режим",
+    "nsfw": "Возрастное ограничение",
+    "category": "Категория",
+    "color": "Цвет",
+    "hoist": "Отдельное отображение",
+    "mentionable": "Упоминаемость",
+}
+
+
+def _yes_no(value) -> str:
+    return "да" if value else "нет"
+
+
+def _color_text(value: int | None) -> str:
+    return f"#{value:06X}" if value else "без цвета"
+
+
+def _fmt_change(key: str, value) -> str:
+    """Значение изменения для строки «Было → Стало»."""
+    if key == "color":
+        return _color_text(value)
+    if key in ("hoist", "mentionable", "nsfw"):
+        return _yes_no(value)
+    if key == "slowmode":
+        return fmt_duration(int(value)) if value else "выключен"
+    return _val(value, 100)
+
+
+def _change_lines(changes: dict) -> list[str]:
+    """changes: {ключ: (было, стало)}. Порядок строк фиксированный, как в CHANGE_LABELS."""
+    lines = []
+    for key, label in CHANGE_LABELS.items():
+        if key in changes:
+            old, new = changes[key]
+            lines.append(f"**{label}** {ARROW} {_fmt_change(key, old)} → {_fmt_change(key, new)}")
+    return lines
+
+
+def _kind_text(kind: str) -> str:
+    return CHANNEL_KINDS.get(kind, "канал")
+
+
+def channel_created(channel_id: int, kind: str, *, category=None, moderator_id=None) -> disnake.Embed:
+    lines = [
+        f"**Канал** {ARROW} <#{channel_id}>",
+        f"**Тип** {ARROW} {_kind_text(kind)}",
+    ]
+    if category:
+        lines.append(f"**Категория** {ARROW} {clean(category, 100)}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {channel_id}")
+    return _event("join", f"{ICONS['channel']} Канал создан", lines)
+
+
+def channel_deleted(channel_id: int, name: str, kind: str, *, category=None, moderator_id=None) -> disnake.Embed:
+    lines = [
+        f"**Канал** {ARROW} {clean(name, 100)}",
+        f"**Тип** {ARROW} {_kind_text(kind)}",
+    ]
+    if category:
+        lines.append(f"**Категория** {ARROW} {clean(category, 100)}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {channel_id}")
+    return _event("delete", f"{ICONS['channel']} Канал удалён", lines)
+
+
+def channel_updated(channel_id: int, changes: dict, *, overwrites: bool = False, moderator_id=None) -> disnake.Embed:
+    """changes: {'name'|'topic'|'slowmode'|'nsfw'|'category': (было, стало)}."""
+    lines = [f"**Канал** {ARROW} <#{channel_id}>"]
+    lines += _change_lines(changes)
+    if overwrites:
+        lines.append(f"**Права доступа** {ARROW} изменены")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {channel_id}")
+    return _event("change", f"{ICONS['channel']} Канал изменён", lines)
+
+
+def _danger_line(label: str, dangerous) -> str:
+    return f"{ICONS['warn']} **{label}** {ARROW} {perms.format_perms(dangerous, set(dangerous))}"
+
+
+def role_created(role_id: int, *, color: int = 0, dangerous=(), moderator_id=None) -> disnake.Embed:
+    """dangerous: имена опасных прав, с которыми создана роль."""
+    lines = [f"**Роль** {ARROW} <@&{role_id}>"]
+    if color:
+        lines.append(f"**Цвет** {ARROW} {_color_text(color)}")
+    if dangerous:
+        lines.append(_danger_line("Опасные права", dangerous))
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {role_id}")
+    title = f"{ICONS['role']} Роль создана" + (" · опасные права" if dangerous else "")
+    return _event("danger" if dangerous else "join", title, lines)
+
+
+def role_deleted(role_id: int, name: str, *, color: int = 0, dangerous=(), moderator_id=None) -> disnake.Embed:
+    lines = [f"**Роль** {ARROW} {clean(name, 100)}"]
+    if color:
+        lines.append(f"**Цвет** {ARROW} {_color_text(color)}")
+    if dangerous:
+        lines.append(_danger_line("Были опасные права", dangerous))
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {role_id}")
+    return _event("delete", f"{ICONS['role']} Роль удалена", lines)
+
+
+def role_updated(
+    role_id: int,
+    changes: dict,
+    added=(),
+    removed=(),
+    dangerous=frozenset(),
+    *,
+    moderator_id=None,
+) -> disnake.Embed:
+    """changes: {'name'|'color'|'hoist'|'mentionable': (было, стало)}.
+
+    added / removed: имена добавленных и убранных прав. dangerous: набор опасных прав
+    (из него жирным выделяются права в списках). Если добавлено опасное право,
+    эмбед получает акцентный цвет и пометку в заголовке.
+    """
+    lines = [f"**Роль** {ARROW} <@&{role_id}>"]
+    lines += _change_lines(changes)
+    if added:
+        lines.append(f"**Права добавлены** {ARROW} {perms.format_perms(added, dangerous)}")
+    if removed:
+        lines.append(f"**Права убраны** {ARROW} {perms.format_perms(removed, dangerous)}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {role_id}")
+    danger = any(p in dangerous for p in added)
+    title = f"{ICONS['role']} Роль изменена" + (" · опасные права" if danger else "")
+    return _event("danger" if danger else "change", title, lines)
