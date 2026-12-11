@@ -9,8 +9,10 @@ Cog'и сами в Discord логи не пишут, а кладут эмбед 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 
 import disnake
 
@@ -35,6 +37,14 @@ SEND_INTERVAL = 1.0           # пауза между отправками в о
 THREAD_ARCHIVE_MINUTES = 10080  # 7 дней, максимум
 
 
+@dataclass
+class LogFile:
+    """Запись с вложением: уходит отдельным сообщением, без склейки с другими."""
+    embed: disnake.Embed
+    filename: str
+    data: bytes
+
+
 class LogManager:
     def __init__(self, bot):
         self.bot = bot
@@ -47,6 +57,15 @@ class LogManager:
 
     def send(self, guild: disnake.Guild, category: str, embed: disnake.Embed) -> None:
         """Кладёт запись в очередь. Не ждёт отправки, поэтому не тормозит команды."""
+        self._put(guild, category, embed)
+
+    def send_file(
+        self, guild: disnake.Guild, category: str, embed: disnake.Embed, filename: str, data: bytes
+    ) -> None:
+        """Запись с файлом (например, .txt). Уходит отдельным сообщением."""
+        self._put(guild, category, LogFile(embed, filename, data))
+
+    def _put(self, guild: disnake.Guild, category: str, item) -> None:
         if category not in CATEGORIES:
             raise ValueError(f"Неизвестная категория логов: {category}")
         key = (guild.id, category)
@@ -55,7 +74,7 @@ class LogManager:
             queue = self._queues[key] = asyncio.Queue(maxsize=QUEUE_LIMIT)
             self._workers[key] = asyncio.create_task(self._worker(key, queue))
         try:
-            queue.put_nowait(embed)
+            queue.put_nowait(item)
         except asyncio.QueueFull:
             log.warning("Очередь логов %s переполнена, запись потеряна", key)
 
@@ -113,10 +132,14 @@ class LogManager:
             try:
                 first = carry if carry is not None else await queue.get()
                 carry = None
+                if isinstance(first, LogFile):
+                    await self._deliver(guild_id, category, [first.embed], first)
+                    await asyncio.sleep(SEND_INTERVAL)
+                    continue
                 batch, size = [first], len(first)
                 while len(batch) < BATCH_EMBEDS and not queue.empty():
                     nxt = queue.get_nowait()
-                    if size + len(nxt) > BATCH_CHARS:
+                    if isinstance(nxt, LogFile) or size + len(nxt) > BATCH_CHARS:
                         carry = nxt
                         break
                     batch.append(nxt)
@@ -128,7 +151,9 @@ class LogManager:
                 log.exception("Сбой воркера логов %s", key)
                 await asyncio.sleep(SEND_INTERVAL)
 
-    async def _deliver(self, guild_id: int, category: str, batch: list[disnake.Embed]) -> None:
+    async def _deliver(
+        self, guild_id: int, category: str, batch: list[disnake.Embed], file: LogFile | None = None
+    ) -> None:
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return
@@ -139,10 +164,16 @@ class LogManager:
                     return  # форум не настроен
                 if thread.archived:
                     await thread.edit(archived=False)
-                await thread.send(embeds=batch)
+                # BytesIO одноразовый, поэтому файл собираем заново на каждой попытке
+                attachment = (
+                    disnake.File(io.BytesIO(file.data), filename=file.filename) if file else None
+                )
+                await thread.send(embeds=batch, file=attachment)
                 return
             except disnake.NotFound:
                 await self.bot.db.delete_log_thread(guild_id, category)
             except disnake.HTTPException:
                 log.exception("Не удалось отправить лог (%s, %s)", guild_id, category)
-                return
+                if file is None:
+                    return
+                file = None  # не прошёл файл: повторяем без него, эмбед важнее

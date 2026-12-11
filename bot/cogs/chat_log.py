@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Union
 
 import disnake
@@ -16,6 +17,7 @@ Inter = disnake.ApplicationCommandInteraction
 RETENTION_DAYS = 7    # сколько хранить тексты сообщений
 FLUSH_SECONDS = 5     # как часто сбрасывать накопленные сообщения в БД
 BUFFER_LIMIT = 5000   # предохранитель, если БД вдруг недоступна
+MAX_FILE_CHARS = 500_000  # потолок размера .txt к массовому удалению
 
 IgnorableChannel = Union[
     disnake.TextChannel,
@@ -23,6 +25,10 @@ IgnorableChannel = Union[
     disnake.CategoryChannel,
     disnake.ForumChannel,
 ]
+
+
+def _stamp(unix: int) -> str:
+    return datetime.fromtimestamp(unix, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 class ChatLog(commands.Cog):
@@ -57,6 +63,69 @@ class ChatLog(commands.Cog):
             log.warning("Модуль логов не загружен, запись пропущена")
             return
         logs.send(guild, "chat", embed)
+
+    def _send_file(
+        self, guild: disnake.Guild, embed: disnake.Embed, filename: str, data: bytes
+    ) -> None:
+        logs = getattr(self.bot, "logs", None)
+        if logs is None:
+            log.warning("Модуль логов не загружен, запись пропущена")
+            return
+        logs.send_file(guild, "chat", embed, filename, data)
+
+    async def _bulk_report(
+        self, guild: disnake.Guild, payload: disnake.RawBulkMessageDeleteEvent
+    ) -> tuple[bytes | None, int]:
+        """Текст для .txt и число сообщений, попавших в него. (None, 0), если текстов нет."""
+        cached = {m.id: m for m in payload.cached_messages}
+        rows = []  # (время, id автора, автор или None, текст, имена вложений)
+        for mid in sorted(payload.message_ids):  # ID растут со временем: порядок хронологический
+            message = cached.get(mid)
+            if message is not None:
+                if message.author.bot:
+                    continue
+                author_id, author = message.author.id, message.author
+                content = message.content
+                names = [a.filename for a in message.attachments]
+                sent = int(message.created_at.timestamp())
+            else:
+                stored = await self._lookup(mid)  # буфер, затем БД
+                if stored is None:
+                    continue
+                author_id = stored["author_id"]
+                author = guild.get_member(author_id)
+                content = stored["content"]
+                names = json.loads(stored["attachments"] or "[]")
+                sent = stored["created_ts"]
+            if not content and not names:
+                continue
+            rows.append((sent, author_id, author, content, names))
+        if not rows:
+            return None, 0
+
+        channel = guild.get_channel_or_thread(payload.channel_id)
+        lines = [
+            f"Массовое удаление сообщений. Сервер: {guild.name}",
+            f"Канал: {channel.name if channel else '?'} ({payload.channel_id})",
+            f"Удалено: {len(payload.message_ids)}, с текстом: {len(rows)}",
+            f"Время (UTC): {_stamp(int(time.time()))}",
+            "-" * 40,
+            "",
+        ]
+        written, size = 0, 0
+        for sent, author_id, author, content, names in rows:
+            who = f"{author.display_name} ({author_id})" if author else str(author_id)
+            text = content.replace("\n", "\n    ")  # продолжение многострочных с отступом
+            if names:
+                text += (" " if text else "") + f"[вложения: {', '.join(names)}]"
+            line = f"[{_stamp(sent)}] {who}: {text}"
+            size += len(line)
+            if size > MAX_FILE_CHARS:
+                lines.append(f"... не поместилось сообщений: {len(rows) - written}")
+                break
+            lines.append(line)
+            written += 1
+        return "\n".join(lines).encode("utf-8"), written
 
     async def _ignored(self, guild_id: int) -> set[int]:
         """Игнор-список из БД; держим в памяти, чтобы не ходить в БД на каждое сообщение."""
@@ -263,12 +332,15 @@ class ChatLog(commands.Cog):
         guild = self.bot.get_guild(payload.guild_id)
         if guild is None or await self._skip(guild, payload.channel_id):
             return
-        self._send(
-            guild,
-            embeds.messages_bulk_deleted(
-                payload.channel_id, len(payload.message_ids), len(payload.cached_messages)
-            ),
+        data, in_file = await self._bulk_report(guild, payload)  # до _forget, иначе тексты уже стёрты
+        embed = embeds.messages_bulk_deleted(
+            payload.channel_id, len(payload.message_ids), in_file
         )
+        if data is not None:
+            filename = f"deleted-{payload.channel_id}-{int(time.time())}.txt"
+            self._send_file(guild, embed, filename, data)
+        else:
+            self._send(guild, embed)
         await self._forget(payload.message_ids)
 
     # ---------- настройка игнор-списка ----------

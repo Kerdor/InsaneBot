@@ -16,14 +16,6 @@ class Database:
         await self.conn.execute("PRAGMA foreign_keys=ON")
         await self.conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS guild_settings (
-                guild_id INTEGER PRIMARY KEY,
-                log_channel_id INTEGER
-            )
-            """
-        )
-        await self.conn.execute(
-            """
             CREATE TABLE IF NOT EXISTS mod_cases (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -188,22 +180,6 @@ class Database:
         )
         await self.conn.commit()
         return cur.rowcount > 0
-
-    async def set_log_channel(self, guild_id: int, channel_id: int) -> None:
-        await self.conn.execute(
-            "INSERT INTO guild_settings (guild_id, log_channel_id) VALUES (?, ?) "
-            "ON CONFLICT(guild_id) DO UPDATE SET log_channel_id = excluded.log_channel_id",
-            (guild_id, channel_id),
-        )
-        await self.conn.commit()
-
-    async def get_log_channel(self, guild_id: int) -> int | None:
-        async with self.conn.execute(
-            "SELECT log_channel_id FROM guild_settings WHERE guild_id = ?",
-            (guild_id,),
-        ) as cur:
-            row = await cur.fetchone()
-        return row["log_channel_id"] if row else None
 
     async def set_log_forum(self, guild_id: int, forum_id: int) -> None:
         await self.conn.execute(

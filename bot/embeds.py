@@ -534,10 +534,13 @@ def message_edited(author, channel_id: int, jump_url: str, before: str, after: s
     return _event("change", f"{ICONS['edit']} Сообщение изменено", lines, author)
 
 
-def messages_bulk_deleted(channel_id: int, count: int, cached_count: int) -> disnake.Embed:
+def messages_bulk_deleted(channel_id: int, count: int, in_file: int = 0) -> disnake.Embed:
     lines = [
         f"**Канал** {ARROW} <#{channel_id}>",
         f"**Удалено** {ARROW} {count}",
-        f"-# в кеше бота: {cached_count}, содержимое не логируется",
     ]
+    if in_file:
+        lines.append(f"-# тексты в файле ниже: {in_file} из {count}")
+    else:
+        lines.append("-# текстов нет: сообщения старые, от ботов или написаны, пока бот был выключен")
     return _event("delete", f"{ICONS['delete']} Массовое удаление", lines)

@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import re
 from datetime import timedelta
@@ -7,6 +6,7 @@ import disnake
 from disnake.ext import commands
 
 from bot import embeds
+from bot.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.moderation")
 
@@ -193,27 +193,6 @@ class Moderation(commands.Cog):
             duration=duration,
             until=until,
         )
-
-    async def _find_audit_entry(
-        self, guild: disnake.Guild, action: disnake.AuditLogAction, target_id: int, check=None
-    ):
-        """Свежая запись журнала аудита про этого участника (не старше 15 секунд)."""
-        await asyncio.sleep(1.5)  # запись в журнале появляется с небольшой задержкой
-        try:
-            async for entry in guild.audit_logs(limit=10, action=action):
-                age = (disnake.utils.utcnow() - entry.created_at).total_seconds()
-                if age > 15:
-                    break
-                if entry.target is None or entry.target.id != target_id:
-                    continue
-                if check is not None and not check(entry):
-                    continue
-                return entry
-        except disnake.Forbidden:
-            log.warning("Нет права View Audit Log, ручные наказания не записываются")
-        except disnake.HTTPException:
-            log.exception("Не удалось прочитать журнал аудита")
-        return None
 
     def _is_external(self, entry) -> bool:
         """Действие сделал не наш бот (иначе кейс уже записан командой)."""
@@ -548,7 +527,7 @@ class Moderation(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: disnake.Guild, user: disnake.User):
-        entry = await self._find_audit_entry(guild, disnake.AuditLogAction.ban, user.id)
+        entry = await find_audit_entry(guild, disnake.AuditLogAction.ban, user.id)
         if self._is_external(entry):
             await self._record_raw(
                 guild, "ban", user.id, entry.user.id, entry.reason or None, external=True
@@ -556,7 +535,7 @@ class Moderation(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_unban(self, guild: disnake.Guild, user: disnake.User):
-        entry = await self._find_audit_entry(guild, disnake.AuditLogAction.unban, user.id)
+        entry = await find_audit_entry(guild, disnake.AuditLogAction.unban, user.id)
         if self._is_external(entry):
             await self._record_raw(
                 guild, "unban", user.id, entry.user.id, entry.reason or None, external=True
@@ -565,7 +544,7 @@ class Moderation(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: disnake.Member):
         # событие приходит и при обычном выходе; кик определяем по журналу аудита
-        entry = await self._find_audit_entry(
+        entry = await find_audit_entry(
             member.guild, disnake.AuditLogAction.kick, member.id
         )
         if self._is_external(entry):
@@ -579,7 +558,7 @@ class Moderation(commands.Cog):
         until = after.current_timeout
         if until is None or before.current_timeout == until:
             return
-        entry = await self._find_audit_entry(
+        entry = await find_audit_entry(
             after.guild,
             disnake.AuditLogAction.member_update,
             after.id,
