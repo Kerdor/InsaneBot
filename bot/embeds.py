@@ -47,6 +47,10 @@ ICONS = {
     "profile": "🪪",
     "delete": "🗑️",
     "edit": "📝",
+    "voice": "🔊",
+    "move": "🔀",
+    "mute": "🎙️",
+    "deaf": "🎧",
 }
 
 LABELS = {
@@ -544,3 +548,47 @@ def messages_bulk_deleted(channel_id: int, count: int, in_file: int = 0) -> disn
     else:
         lines.append("-# текстов нет: сообщения старые, от ботов или написаны, пока бот был выключен")
     return _event("delete", f"{ICONS['delete']} Массовое удаление", lines)
+
+# ---------- логи голоса ----------
+def voice_join(member, channel) -> disnake.Embed:
+    lines = [
+        f"**Участник** {ARROW} {member.mention}",
+        f"**Канал** {ARROW} {channel.mention}",
+        f"-# ID {member.id}",
+    ]
+    return _event("join", f"{ICONS['voice']} Вход в голосовой канал", lines, member)
+
+
+def voice_leave(member, channel, spent: int | None = None) -> disnake.Embed:
+    lines = [
+        f"**Участник** {ARROW} {member.mention}",
+        f"**Канал** {ARROW} {channel.mention}",
+    ]
+    if spent is not None:
+        lines.append(f"**Был в канале** {ARROW} {fmt_duration(spent)}")
+    lines.append(f"-# ID {member.id}")
+    return _event("leave", f"{ICONS['voice']} Выход из голосового канала", lines, member)
+
+
+def voice_move(member, before, after, spent: int | None = None) -> disnake.Embed:
+    lines = [
+        f"**Участник** {ARROW} {member.mention}",
+        f"**Канал** {ARROW} {before.mention} → {after.mention}",
+    ]
+    if spent is not None:
+        lines.append(f"**Был в прежнем** {ARROW} {fmt_duration(spent)}")
+    lines.append(f"-# ID {member.id}")
+    return _event("change", f"{ICONS['move']} Перемещение между каналами", lines, member)
+
+
+def voice_restrict(member, what: str, enabled: bool, channel=None, *, moderator_id=None) -> disnake.Embed:
+    """what: 'mute' (микрофон) или 'deaf' (звук). enabled: включено или снято."""
+    name = {"mute": "мут", "deaf": "деафен"}[what]
+    title = f"Серверный {name}" if enabled else f"Серверный {name} снят"
+    lines = [f"**Участник** {ARROW} {member.mention}"]
+    if channel is not None:
+        lines.append(f"**Канал** {ARROW} {channel.mention}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {member.id}")
+    return _event("timeout" if enabled else "change", f"{ICONS[what]} {title}", lines, member)
