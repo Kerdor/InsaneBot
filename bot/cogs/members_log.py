@@ -4,7 +4,7 @@ from datetime import timedelta
 import disnake
 from disnake.ext import commands
 
-from bot import embeds
+from bot import embeds, perms
 from bot.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.members_log")
@@ -116,10 +116,26 @@ class MembersLog(commands.Cog):
                 return role.position if role else -1
             return sorted(ids, key=pos, reverse=True)
 
+        # роли под наблюдением и роли с опасными правами помечаем и красим эмбед
+        settings = getattr(self.bot, "log_settings", None)
+        watched = await settings.watched(after.guild.id) if settings else frozenset()
+        dangerous = await settings.dangerous(after.guild.id) if settings else perms.DEFAULT_DANGEROUS
+        flagged = set()
+        for rid in changed:
+            role = after.guild.get_role(rid)
+            if rid in watched or (
+                role is not None and any(p in dangerous for p in perms.granted(role.permissions))
+            ):
+                flagged.add(rid)
+
         self._send(
             after.guild,
             embeds.member_roles(
-                after, by_position(added), by_position(removed), moderator_id=executor
+                after,
+                by_position(added),
+                by_position(removed),
+                moderator_id=executor,
+                flagged_ids=flagged,
             ),
         )
 

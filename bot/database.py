@@ -94,6 +94,25 @@ class Database:
         await self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_stored_messages_ts ON stored_messages (created_ts)"
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_perm_overrides (
+                guild_id INTEGER NOT NULL,
+                perm TEXT NOT NULL,
+                dangerous INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, perm)
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_watched_roles (
+                guild_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, role_id)
+            )
+            """
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -338,6 +357,54 @@ class Database:
         )
         await self.conn.commit()
         return cur.rowcount
+
+    async def get_perm_overrides(self, guild_id: int) -> dict[str, bool]:
+        """Отличия от списка опасных прав по умолчанию: {право: True (добавлено) / False (убрано)}."""
+        async with self.conn.execute(
+            "SELECT perm, dangerous FROM log_perm_overrides WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["perm"]: bool(row["dangerous"]) for row in rows}
+
+    async def set_perm_override(self, guild_id: int, perm: str, dangerous: bool) -> None:
+        await self.conn.execute(
+            "INSERT INTO log_perm_overrides (guild_id, perm, dangerous) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, perm) DO UPDATE SET dangerous = excluded.dangerous",
+            (guild_id, perm, int(dangerous)),
+        )
+        await self.conn.commit()
+
+    async def delete_perm_override(self, guild_id: int, perm: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM log_perm_overrides WHERE guild_id = ? AND perm = ?", (guild_id, perm)
+        )
+        await self.conn.commit()
+
+    async def clear_perm_overrides(self, guild_id: int) -> None:
+        await self.conn.execute("DELETE FROM log_perm_overrides WHERE guild_id = ?", (guild_id,))
+        await self.conn.commit()
+
+    async def add_watched_role(self, guild_id: int, role_id: int) -> None:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO log_watched_roles (guild_id, role_id) VALUES (?, ?)",
+            (guild_id, role_id),
+        )
+        await self.conn.commit()
+
+    async def remove_watched_role(self, guild_id: int, role_id: int) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM log_watched_roles WHERE guild_id = ? AND role_id = ?",
+            (guild_id, role_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def get_watched_roles(self, guild_id: int) -> set[int]:
+        async with self.conn.execute(
+            "SELECT role_id FROM log_watched_roles WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["role_id"] for row in rows}
 
     async def close(self) -> None:
         if self.conn:

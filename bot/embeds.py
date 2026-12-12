@@ -360,8 +360,11 @@ def _event(kind: str, title: str, lines: list[str], user=None) -> disnake.Embed:
     return embed
 
 
-def _role_mentions(role_ids, limit: int = 15) -> str:
-    shown = " ".join(f"<@&{rid}>" for rid in role_ids[:limit])
+def _role_mentions(role_ids, limit: int = 15, flagged=()) -> str:
+    """flagged: ID ролей, которые помечаются значком ⚠️ (под наблюдением или с опасными правами)."""
+    shown = " ".join(
+        (f"{ICONS['warn']} " if rid in flagged else "") + f"<@&{rid}>" for rid in role_ids[:limit]
+    )
     if len(role_ids) > limit:
         shown += f" и ещё {len(role_ids) - limit}"
     return shown
@@ -417,16 +420,19 @@ def member_nick(member, old: str | None, new: str | None, *, moderator_id=None) 
     return _event("change", f"{ICONS['nick']} Смена ника", lines, member)
 
 
-def member_roles(member, added_ids, removed_ids, *, moderator_id=None) -> disnake.Embed:
+def member_roles(member, added_ids, removed_ids, *, moderator_id=None, flagged_ids=()) -> disnake.Embed:
+    """flagged_ids: роли под наблюдением или с опасными правами: получают ⚠️, эмбед получает акцент."""
+    flagged = set(flagged_ids)
     lines = [f"**Участник** {ARROW} {member.mention}"]
     if added_ids:
-        lines.append(f"**Выданы** {ARROW} {_role_mentions(list(added_ids))}")
+        lines.append(f"**Выданы** {ARROW} {_role_mentions(list(added_ids), flagged=flagged)}")
     if removed_ids:
-        lines.append(f"**Сняты** {ARROW} {_role_mentions(list(removed_ids))}")
+        lines.append(f"**Сняты** {ARROW} {_role_mentions(list(removed_ids), flagged=flagged)}")
     if moderator_id:
         lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
     lines.append(f"-# ID {member.id}")
-    return _event("change", f"{ICONS['roles']} Изменены роли", lines, member)
+    title = f"{ICONS['roles']} Изменены роли" + (" · под наблюдением" if flagged else "")
+    return _event("danger" if flagged else "change", title, lines, member)
 
 
 def user_profile(
@@ -711,7 +717,9 @@ def role_created(role_id: int, *, color: int = 0, dangerous=(), moderator_id=Non
     return _event("danger" if dangerous else "join", title, lines)
 
 
-def role_deleted(role_id: int, name: str, *, color: int = 0, dangerous=(), moderator_id=None) -> disnake.Embed:
+def role_deleted(
+    role_id: int, name: str, *, color: int = 0, dangerous=(), watched: bool = False, moderator_id=None
+) -> disnake.Embed:
     lines = [f"**Роль** {ARROW} {clean(name, 100)}"]
     if color:
         lines.append(f"**Цвет** {ARROW} {_color_text(color)}")
@@ -720,7 +728,8 @@ def role_deleted(role_id: int, name: str, *, color: int = 0, dangerous=(), moder
     if moderator_id:
         lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
     lines.append(f"-# ID {role_id}")
-    return _event("delete", f"{ICONS['role']} Роль удалена", lines)
+    title = f"{ICONS['role']} Роль удалена" + (" · под наблюдением" if watched else "")
+    return _event("danger" if watched else "delete", title, lines)
 
 
 def role_updated(
@@ -729,6 +738,7 @@ def role_updated(
     added=(),
     removed=(),
     dangerous=frozenset(),
+    watched: bool = False,
     *,
     moderator_id=None,
 ) -> disnake.Embed:
@@ -748,5 +758,196 @@ def role_updated(
         lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
     lines.append(f"-# ID {role_id}")
     danger = any(p in dangerous for p in added)
-    title = f"{ICONS['role']} Роль изменена" + (" · опасные права" if danger else "")
-    return _event("danger" if danger else "change", title, lines)
+    tail = " · опасные права" if danger else (" · под наблюдением" if watched else "")
+    title = f"{ICONS['role']} Роль изменена" + tail
+    return _event("danger" if danger or watched else "change", title, lines)
+
+# ---------- логи сервера, часть 2: эмодзи, стикеры, настройки, инвайты, вебхуки ----------
+# иконки добавлены сюда, чтобы не править словарь ICONS; при желании перенеси их в него
+ICONS.update({"emoji": "🙂", "sticker": "🖼️", "guild": "⚙️", "invite": "✉️", "webhook": "🪝"})
+
+VERIFICATION_LEVELS = {
+    "none": "нет",
+    "low": "низкий",
+    "medium": "средний",
+    "high": "высокий",
+    "highest": "самый высокий",
+}
+CONTENT_FILTERS = {
+    "disabled": "выключен",
+    "no_role": "для участников без ролей",
+    "all_members": "для всех участников",
+}
+NOTIFICATION_LEVELS = {
+    "all_messages": "все сообщения",
+    "only_mentions": "только упоминания",
+}
+GUILD_LABELS = {
+    "name": "Название",
+    "icon": "Иконка",
+    "verification": "Уровень проверки",
+    "content_filter": "Фильтр контента",
+    "notifications": "Уведомления по умолчанию",
+    "afk_channel": "AFK-канал",
+    "afk_timeout": "AFK-таймаут",
+    "system_channel": "Системный канал",
+    "owner": "Владелец",
+}
+
+
+def _guild_value(key: str, value) -> str:
+    if key == "verification":
+        return VERIFICATION_LEVELS.get(value, str(value))
+    if key == "content_filter":
+        return CONTENT_FILTERS.get(value, str(value))
+    if key == "notifications":
+        return NOTIFICATION_LEVELS.get(value, str(value))
+    if key in ("afk_channel", "system_channel"):
+        return f"<#{value}>" if value else "*нет*"
+    if key == "afk_timeout":
+        return fmt_duration(int(value))
+    if key == "owner":
+        return f"<@{value}>" if value else "*неизвестен*"
+    return _val(value, 100)
+
+
+def guild_updated(changes: dict, *, icon_urls=None, moderator_id=None) -> disnake.Embed:
+    """changes: {ключ из GUILD_LABELS: (было, стало)}.
+
+    Для 'verification', 'content_filter' и 'notifications' значения: имена enum disnake.
+    Для каналов и владельца: ID или None. icon_urls: (прежняя, новая) ссылки на иконку.
+    """
+    lines = []
+    for key, label in GUILD_LABELS.items():
+        if key == "icon":
+            continue
+        if key in changes:
+            old, new = changes[key]
+            lines.append(f"**{label}** {ARROW} {_guild_value(key, old)} → {_guild_value(key, new)}")
+    if "icon" in changes:
+        old_url, new_url = icon_urls or (None, None)
+        if not new_url:
+            text = "удалена"
+        elif old_url:
+            text = f"изменена ([прежняя]({old_url}))"
+        else:
+            text = "установлена"
+        lines.insert(0 if "name" not in changes else 1, f"**{GUILD_LABELS['icon']}** {ARROW} {text}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    owner = "owner" in changes
+    title = f"{ICONS['guild']} Изменены настройки сервера" + (" · смена владельца" if owner else "")
+    embed = _event("danger" if owner else "change", title, lines)
+    if icon_urls and icon_urls[1]:
+        embed.set_thumbnail(url=icon_urls[1])
+    return embed
+
+
+def _emoji_code(name: str) -> str:
+    return f"`:{name.replace('`', '')}:`"
+
+
+def emoji_changed(
+    kind: str, emoji_id: int, name: str, *, animated: bool = False, old_name=None, moderator_id=None
+) -> disnake.Embed:
+    """kind: 'create' | 'rename' | 'delete'."""
+    titles = {"create": "Эмодзи добавлен", "rename": "Эмодзи переименован", "delete": "Эмодзи удалён"}
+    colors = {"create": "join", "rename": "change", "delete": "delete"}
+    lines = []
+    if kind == "delete":
+        lines.append(f"**Эмодзи** {ARROW} {_emoji_code(name)}")
+    else:
+        shown = f"<{'a' if animated else ''}:{name}:{emoji_id}>"
+        lines.append(f"**Эмодзи** {ARROW} {shown} {_emoji_code(name)}")
+    if kind == "rename" and old_name:
+        lines.append(f"**Было** {ARROW} {_emoji_code(old_name)}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {emoji_id}")
+    return _event(colors[kind], f"{ICONS['emoji']} {titles[kind]}", lines)
+
+
+STICKER_LABELS = {"name": "Название", "description": "Описание", "emoji": "Эмодзи-тег"}
+
+
+def sticker_changed(
+    kind: str, sticker_id: int, name: str, *, changes=None, description=None, emoji=None, moderator_id=None
+) -> disnake.Embed:
+    """kind: 'create' | 'update' | 'delete'. changes (для update): {'name'|'description'|'emoji': (было, стало)}."""
+    titles = {"create": "Стикер добавлен", "update": "Стикер изменён", "delete": "Стикер удалён"}
+    colors = {"create": "join", "update": "change", "delete": "delete"}
+    lines = [f"**Стикер** {ARROW} {clean(name, 100)}"]
+    if kind == "create":
+        if description:
+            lines.append(f"**Описание** {ARROW} {_val(description, 100)}")
+        if emoji:
+            lines.append(f"**Эмодзи-тег** {ARROW} {_val(emoji, 20)}")
+    for key, label in STICKER_LABELS.items():
+        if changes and key in changes:
+            old, new = changes[key]
+            lines.append(f"**{label}** {ARROW} {_val(old, 100)} → {_val(new, 100)}")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {sticker_id}")
+    return _event(colors[kind], f"{ICONS['sticker']} {titles[kind]}", lines)
+
+
+def _invite_code(code: str) -> str:
+    return f"`{code.replace('`', '')}`"
+
+
+def invite_created(
+    code: str, channel_id, inviter_id, max_age: int, max_uses: int, temporary: bool = False
+) -> disnake.Embed:
+    lines = [f"**Ссылка** {ARROW} {_invite_code(code)}"]
+    if channel_id:
+        lines.append(f"**Канал** {ARROW} <#{channel_id}>")
+    if inviter_id:
+        lines.append(f"**Создал** {ARROW} <@{inviter_id}>")
+    lines.append(f"**Срок** {ARROW} {fmt_duration(max_age) if max_age else 'бессрочно'}")
+    lines.append(f"**Лимит** {ARROW} {f'{max_uses} исп.' if max_uses else 'без лимита'}")
+    if temporary:
+        lines.append(f"**Временное членство** {ARROW} да")
+    return _event("info", f"{ICONS['invite']} Создано приглашение", lines)
+
+
+def invite_deleted(code: str, channel_id, *, moderator_id=None) -> disnake.Embed:
+    lines = [f"**Ссылка** {ARROW} {_invite_code(code)}"]
+    if channel_id:
+        lines.append(f"**Канал** {ARROW} <#{channel_id}>")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    else:
+        lines.append("-# «Кем» не определено: у ссылки мог выйти срок или лимит использований")
+    return _event("delete", f"{ICONS['invite']} Приглашение удалено", lines)
+
+
+def webhook_changed(
+    kind: str,
+    webhook_id: int,
+    name: str | None,
+    channel_id=None,
+    *,
+    old_channel_id=None,
+    old_name=None,
+    avatar_changed: bool = False,
+    moderator_id=None,
+) -> disnake.Embed:
+    """kind: 'create' | 'update' | 'delete'. Создание выделяем акцентом: вебхук даёт доступ писать в канал."""
+    titles = {"create": "Вебхук создан", "update": "Вебхук изменён", "delete": "Вебхук удалён"}
+    colors = {"create": "warn", "update": "change", "delete": "delete"}
+    lines = []
+    if old_name and name and old_name != name:
+        lines.append(f"**Название** {ARROW} {_val(old_name, 100)} → {_val(name, 100)}")
+    else:
+        lines.append(f"**Вебхук** {ARROW} {_val(name, 100)}")
+    if old_channel_id and channel_id and old_channel_id != channel_id:
+        lines.append(f"**Канал** {ARROW} <#{old_channel_id}> → <#{channel_id}>")
+    elif channel_id:
+        lines.append(f"**Канал** {ARROW} <#{channel_id}>")
+    if avatar_changed:
+        lines.append(f"**Аватар** {ARROW} изменён")
+    if moderator_id:
+        lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
+    lines.append(f"-# ID {webhook_id}")
+    return _event(colors[kind], f"{ICONS['webhook']} {titles[kind]}", lines)

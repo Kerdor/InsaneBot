@@ -40,9 +40,17 @@ class ServerLog(commands.Cog):
     def _executor_id(entry) -> int | None:
         return entry.user.id if entry is not None and entry.user is not None else None
 
-    def _dangerous(self, guild: disnake.Guild) -> frozenset:
-        """Набор опасных прав для сервера. Пока общий список по умолчанию."""
-        return perms.DEFAULT_DANGEROUS
+    async def _dangerous(self, guild: disnake.Guild) -> frozenset:
+        """Набор опасных прав сервера: список по умолчанию с учётом /logs danger."""
+        settings = getattr(self.bot, "log_settings", None)
+        if settings is None:
+            return perms.DEFAULT_DANGEROUS
+        return await settings.dangerous(guild.id)
+
+    async def _is_watched(self, guild: disnake.Guild, role_id: int) -> bool:
+        """Стоит ли роль в списке отслеживаемых (/logs watch)."""
+        settings = getattr(self.bot, "log_settings", None)
+        return settings is not None and role_id in await settings.watched(guild.id)
 
     def _is_log_forum(self, forum_id: int | None, channel_id: int) -> bool:
         return forum_id is not None and forum_id == channel_id
@@ -129,7 +137,7 @@ class ServerLog(commands.Cog):
         executor = self._executor_id(entry)
         if executor == self.bot.user.id:
             return
-        dangerous = self._dangerous(role.guild)
+        dangerous = await self._dangerous(role.guild)
         found = [p for p in perms.granted(role.permissions) if p in dangerous]
         self._send(
             role.guild,
@@ -138,16 +146,25 @@ class ServerLog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: disnake.Role):
+        watched = await self._is_watched(role.guild, role.id)
+        if watched:
+            # удалённой роли в списке наблюдения делать нечего
+            await self.bot.log_settings.unwatch_role(role.guild.id, role.id)
         entry = await find_audit_entry(role.guild, A.role_delete, role.id)
         executor = self._executor_id(entry)
         if executor == self.bot.user.id:
             return
-        dangerous = self._dangerous(role.guild)
+        dangerous = await self._dangerous(role.guild)
         found = [p for p in perms.granted(role.permissions) if p in dangerous]
         self._send(
             role.guild,
             embeds.role_deleted(
-                role.id, role.name, color=role.color.value, dangerous=found, moderator_id=executor
+                role.id,
+                role.name,
+                color=role.color.value,
+                dangerous=found,
+                watched=watched,
+                moderator_id=executor,
             ),
         )
 
@@ -175,7 +192,13 @@ class ServerLog(commands.Cog):
         self._send(
             after.guild,
             embeds.role_updated(
-                after.id, changes, added, removed, self._dangerous(after.guild), moderator_id=executor
+                after.id,
+                changes,
+                added,
+                removed,
+                await self._dangerous(after.guild),
+                watched=await self._is_watched(after.guild, after.id),
+                moderator_id=executor,
             ),
         )
 
