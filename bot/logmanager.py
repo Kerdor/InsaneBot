@@ -55,9 +55,14 @@ class LogManager:
 
     # ---------- публичное ----------
 
-    def send(self, guild: disnake.Guild, category: str, embed: disnake.Embed) -> None:
-        """Кладёт запись в очередь. Не ждёт отправки, поэтому не тормозит команды."""
-        self._put(guild, category, embed)
+    def send(
+        self, guild: disnake.Guild, category: str, embed: disnake.Embed, event: str | None = None
+    ) -> None:
+        """Кладёт запись в очередь. Не ждёт отправки, поэтому не тормозит команды.
+
+        event: ключ шумного события (например "chat.edit"), которое можно выключить отдельно.
+        """
+        self._put(guild, category, embed, event)
 
     def send_file(
         self, guild: disnake.Guild, category: str, embed: disnake.Embed, filename: str, data: bytes
@@ -65,9 +70,13 @@ class LogManager:
         """Запись с файлом (например, .txt). Уходит отдельным сообщением."""
         self._put(guild, category, LogFile(embed, filename, data))
 
-    def _put(self, guild: disnake.Guild, category: str, item) -> None:
+    def _put(self, guild: disnake.Guild, category: str, item, event: str | None = None) -> None:
         if category not in CATEGORIES:
             raise ValueError(f"Неизвестная категория логов: {category}")
+        # категорию или событие выключили командой /logs disable: запись не копим
+        settings = getattr(self.bot, "log_settings", None)
+        if settings is not None and settings.is_disabled(guild.id, category, event):
+            return
         key = (guild.id, category)
         queue = self._queues.get(key)
         if queue is None:

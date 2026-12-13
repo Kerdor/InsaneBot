@@ -1,14 +1,46 @@
-"""Настройки акцентов в логах: опасные права и отслеживаемые роли.
+"""Настройки логов: акценты (опасные права, отслеживаемые роли) и переключатели.
 
-Хранится в БД, а читается из кеша в памяти: логи ролей и участников вызывают
-эти методы на каждое событие, и ходить за ними в SQLite каждый раз незачем.
+Хранится в БД, а читается из кеша в памяти: логи вызывают эти методы на каждое
+событие, и ходить за ними в SQLite каждый раз незачем.
 Доступ из cog'ов: self.bot.log_settings (создаётся в cog'е логов).
+
+Переключатели: выключенными хранятся ключи двух видов. Ключ категории ("voice")
+глушит всю категорию. Ключ события ("voice.session") глушит одно шумное событие;
+такие события помечены параметром event= в вызове logs.send(...).
+Категорию «Модерация» выключить нельзя: это история наказаний.
 """
 from __future__ import annotations
 
 from bot import perms
+from bot.logmanager import CATEGORIES
 
 MAX_WATCHED_ROLES = 50  # потолок отслеживаемых ролей на сервер
+
+ALWAYS_ON = frozenset({"moderation"})  # эти категории выключить нельзя
+
+# ключ события -> (категория, название для команд)
+LOG_EVENTS = {
+    "voice.session": ("voice", "Голос: вход, выход, перемещение"),
+    "voice.restrict": ("voice", "Голос: серверный мут и деафен"),
+    "chat.edit": ("chat", "Чат: правка сообщения"),
+    "chat.delete": ("chat", "Чат: удаление сообщения"),
+    "members.profile": ("members", "Участники: ник, имя, аватар"),
+}
+
+
+def toggle_choices() -> dict[str, str]:
+    """Что можно включать и выключать: {ключ: название}. Сначала категории, потом события."""
+    choices = {}
+    for key, (title, icon) in CATEGORIES.items():
+        if key not in ALWAYS_ON:
+            choices[key] = f"{icon} {title}: вся категория"
+    for key, (_category, label) in LOG_EVENTS.items():
+        choices[key] = label
+    return choices
+
+
+def toggle_label(key: str) -> str:
+    return toggle_choices().get(key, key)
 
 
 class LogSettings:
@@ -16,6 +48,7 @@ class LogSettings:
         self.bot = bot
         self._danger: dict[int, frozenset[str]] = {}
         self._watched: dict[int, frozenset[int]] = {}
+        self._disabled: dict[int, frozenset[str]] = {}
 
     # ---------- опасные права ----------
 
@@ -69,3 +102,41 @@ class LogSettings:
         removed = await self.bot.db.remove_watched_role(guild_id, role_id)
         self._watched.pop(guild_id, None)
         return removed
+
+    # ---------- переключатели логов ----------
+
+    async def load_disabled(self, guild_id: int) -> frozenset[str]:
+        self._disabled[guild_id] = frozenset(await self.bot.db.get_disabled_logs(guild_id))
+        return self._disabled[guild_id]
+
+    async def preload(self, guild_ids) -> None:
+        """Загружает переключатели заранее: LogManager проверяет их синхронно, из кеша."""
+        for guild_id in guild_ids:
+            await self.load_disabled(guild_id)
+
+    async def disabled(self, guild_id: int) -> frozenset[str]:
+        cached = self._disabled.get(guild_id)
+        return cached if cached is not None else await self.load_disabled(guild_id)
+
+    def is_disabled(self, guild_id: int, category: str, event: str | None = None) -> bool:
+        """Синхронная проверка для LogManager. Если кеш ещё не загружен, считаем всё включённым."""
+        if category in ALWAYS_ON:
+            return False
+        disabled = self._disabled.get(guild_id)
+        if not disabled:
+            return False
+        return category in disabled or (event is not None and event in disabled)
+
+    async def set_enabled(self, guild_id: int, key: str, enabled: bool) -> bool:
+        """Включает или выключает пункт. True, если состояние изменилось."""
+        if key not in toggle_choices():
+            raise ValueError(f"Неизвестный пункт логов: {key}")
+        current = await self.disabled(guild_id)
+        if enabled and key in current:
+            await self.bot.db.remove_disabled_log(guild_id, key)
+        elif not enabled and key not in current:
+            await self.bot.db.add_disabled_log(guild_id, key)
+        else:
+            return False
+        await self.load_disabled(guild_id)
+        return True

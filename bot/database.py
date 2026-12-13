@@ -113,6 +113,24 @@ class Database:
             )
             """
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_disabled (
+                guild_id INTEGER NOT NULL,
+                key TEXT NOT NULL,
+                PRIMARY KEY (guild_id, key)
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS log_voice_ignored (
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, channel_id)
+            )
+            """
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -405,6 +423,49 @@ class Database:
         ) as cur:
             rows = await cur.fetchall()
         return {row["role_id"] for row in rows}
+
+    async def get_disabled_logs(self, guild_id: int) -> set[str]:
+        """Выключенные пункты логов: ключи категорий ('voice') и событий ('voice.session')."""
+        async with self.conn.execute(
+            "SELECT key FROM log_disabled WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["key"] for row in rows}
+
+    async def add_disabled_log(self, guild_id: int, key: str) -> None:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO log_disabled (guild_id, key) VALUES (?, ?)", (guild_id, key)
+        )
+        await self.conn.commit()
+
+    async def remove_disabled_log(self, guild_id: int, key: str) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM log_disabled WHERE guild_id = ? AND key = ?", (guild_id, key)
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def add_voice_ignored(self, guild_id: int, channel_id: int) -> None:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO log_voice_ignored (guild_id, channel_id) VALUES (?, ?)",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+
+    async def remove_voice_ignored(self, guild_id: int, channel_id: int) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM log_voice_ignored WHERE guild_id = ? AND channel_id = ?",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def get_voice_ignored(self, guild_id: int) -> set[int]:
+        async with self.conn.execute(
+            "SELECT channel_id FROM log_voice_ignored WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row["channel_id"] for row in rows}
 
     async def close(self) -> None:
         if self.conn:

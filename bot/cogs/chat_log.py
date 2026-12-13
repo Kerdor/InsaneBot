@@ -57,12 +57,12 @@ class ChatLog(commands.Cog):
 
     # ---------- вспомогательное ----------
 
-    def _send(self, guild: disnake.Guild, embed: disnake.Embed) -> None:
+    def _send(self, guild: disnake.Guild, embed: disnake.Embed, event: str | None = None) -> None:
         logs = getattr(self.bot, "logs", None)
         if logs is None:
             log.warning("Модуль логов не загружен, запись пропущена")
             return
-        logs.send(guild, "chat", embed)
+        logs.send(guild, "chat", embed, event=event)
 
     def _send_file(
         self, guild: disnake.Guild, embed: disnake.Embed, filename: str, data: bytes
@@ -281,6 +281,7 @@ class ChatLog(commands.Cog):
                 sent_at=sent_at,
                 moderator_id=moderator_id,
             ),
+            event="chat.delete",
         )
         await self._forget([payload.message_id])
 
@@ -323,6 +324,7 @@ class ChatLog(commands.Cog):
             embeds.message_edited(
                 author, payload.channel_id, jump_url, before_text, new_content
             ),
+            event="chat.edit",
         )
 
     @commands.Cog.listener()

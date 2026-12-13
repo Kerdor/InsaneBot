@@ -5,7 +5,7 @@ from disnake.ext import commands
 
 from bot import embeds, perms
 from bot.logmanager import CATEGORIES, LogManager
-from bot.logsettings import MAX_WATCHED_ROLES, LogSettings
+from bot.logsettings import MAX_WATCHED_ROLES, LogSettings, toggle_choices, toggle_label
 
 log = logging.getLogger("insanebot.logs")
 
@@ -41,6 +41,32 @@ async def _perm_all_autocomplete(inter: Inter, string: str):
 async def _perm_current_autocomplete(inter: Inter, string: str):
     current = await inter.bot.log_settings.dangerous(inter.guild.id)
     return _perm_choices(sorted(current, key=perms.perm_name), string)
+
+
+def _toggle_matches(keys, string: str) -> dict[str, str]:
+    """Подсказки для переключателей: {название: ключ}, не больше 25 штук."""
+    labels = toggle_choices()
+    needle = string.strip().lower()
+    choices = {}
+    for key in keys:
+        label = labels[key]
+        if needle in label.lower() or needle in key:
+            choices[label[:100]] = key
+        if len(choices) >= 25:
+            break
+    return choices
+
+
+async def _toggle_off_autocomplete(inter: Inter, string: str):
+    """Для /logs disable: пункты, которые сейчас включены."""
+    disabled = await inter.bot.log_settings.disabled(inter.guild.id)
+    return _toggle_matches([k for k in toggle_choices() if k not in disabled], string)
+
+
+async def _toggle_on_autocomplete(inter: Inter, string: str):
+    """Для /logs enable: пункты, которые сейчас выключены."""
+    disabled = await inter.bot.log_settings.disabled(inter.guild.id)
+    return _toggle_matches([k for k in toggle_choices() if k in disabled], string)
 
 
 class Logs(commands.Cog):
@@ -145,9 +171,63 @@ class Logs(commands.Cog):
         for key, (title, icon) in CATEGORIES.items():
             tid = threads.get(key)
             lines.append(f"**{icon} {title}** {embeds.ARROW} " + (f"<#{tid}>" if tid else "не создана"))
+        disabled = await self.bot.log_settings.disabled(inter.guild.id)
+        if disabled:
+            lines.append("-# выключено: " + ", ".join(toggle_label(k) for k in sorted(disabled)))
         await inter.response.send_message(
             embed=embeds.event_log("🗂️ Логи", "\n".join(lines)), ephemeral=True
         )
+
+    # ---------- переключатели ----------
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        # переключатели держим в памяти: LogManager проверяет их синхронно
+        await self.bot.log_settings.preload([g.id for g in self.bot.guilds])
+
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild: disnake.Guild):
+        await self.bot.log_settings.load_disabled(guild.id)
+
+    @logs_group.sub_command(name="disable", description="Выключить категорию или событие логов")
+    @commands.has_permissions(manage_guild=True)
+    async def log_disable(
+        self,
+        inter: Inter,
+        item: str = commands.Param(description="Что выключить", autocomplete=_toggle_off_autocomplete),
+    ):
+        await self._toggle(inter, item, False)
+
+    @logs_group.sub_command(name="enable", description="Снова включить категорию или событие логов")
+    @commands.has_permissions(manage_guild=True)
+    async def log_enable(
+        self,
+        inter: Inter,
+        item: str = commands.Param(description="Что включить", autocomplete=_toggle_on_autocomplete),
+    ):
+        await self._toggle(inter, item, True)
+
+    async def _toggle(self, inter: Inter, key: str, enabled: bool) -> None:
+        if key == "moderation":
+            await inter.response.send_message(
+                embed=embeds.error("Логи модерации выключить нельзя: это история наказаний."),
+                ephemeral=True,
+            )
+            return
+        # значение приходит текстом и может быть любым: проверяем по списку
+        if key not in toggle_choices():
+            await inter.response.send_message(
+                embed=embeds.error("Не нашёл такой пункт. Выбери его из подсказок."), ephemeral=True
+            )
+            return
+        label = toggle_label(key)
+        if await self.bot.log_settings.set_enabled(inter.guild.id, key, enabled):
+            text = f"Снова пишу: {label}" if enabled else f"Больше не пишу: {label}"
+            embed = embeds.notice(text)
+        else:
+            state = "включено" if enabled else "выключено"
+            embed = embeds.notice(f"{label}: и так {state}", "info")
+        await inter.response.send_message(embed=embed, ephemeral=True)
 
     # ---------- акценты: опасные права ----------
 

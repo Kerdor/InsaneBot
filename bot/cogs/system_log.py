@@ -166,7 +166,11 @@ class SystemLog(commands.Cog):
             return
         embed = embeds.bot_stopped(int(time.monotonic() - self._started_at))
 
+        settings = getattr(self.bot, "log_settings", None)
+
         async def send_now(guild: disnake.Guild) -> None:
+            if settings is not None and settings.is_disabled(guild.id, "system"):
+                return  # категорию «Система» выключили командой /logs disable
             try:
                 thread = await logs.ensure_thread(guild, "system")
                 if thread is None:

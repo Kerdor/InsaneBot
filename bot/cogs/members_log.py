@@ -16,12 +16,12 @@ class MembersLog(commands.Cog):
     def __init__(self, bot: commands.InteractionBot):
         self.bot = bot
 
-    def _send(self, guild: disnake.Guild, embed: disnake.Embed) -> None:
+    def _send(self, guild: disnake.Guild, embed: disnake.Embed, event: str | None = None) -> None:
         logs = getattr(self.bot, "logs", None)
         if logs is None:
             log.warning("Модуль логов не загружен, запись пропущена")
             return
-        logs.send(guild, "members", embed)
+        logs.send(guild, "members", embed, event=event)
 
     def _executor_id(self, entry) -> int | None:
         return entry.user.id if entry is not None and entry.user is not None else None
@@ -87,6 +87,7 @@ class MembersLog(commands.Cog):
         self._send(
             after.guild,
             embeds.member_nick(after, before.nick, after.nick, moderator_id=moderator_id),
+            event="members.profile",
         )
 
     async def _roles_changed(self, before: disnake.Member, after: disnake.Member) -> None:
@@ -163,6 +164,7 @@ class MembersLog(commands.Cog):
                     avatar_changed=avatar_changed,
                     old_avatar_url=old_avatar,
                 ),
+                event="members.profile",
             )
 
 
