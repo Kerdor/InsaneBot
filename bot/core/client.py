@@ -4,8 +4,8 @@ import sys
 import disnake
 from disnake.ext import commands
 
-from bot import config
-from bot.database import Database
+from bot.core import config
+from bot.core.database import Database
 
 logging.basicConfig(
     level=logging.INFO,

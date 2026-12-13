@@ -11,8 +11,8 @@
 """
 from __future__ import annotations
 
-from bot import perms
-from bot.logmanager import CATEGORIES
+from bot.utils import perms
+from bot.logsys.logmanager import CATEGORIES
 
 MAX_WATCHED_ROLES = 50  # потолок отслеживаемых ролей на сервер
 

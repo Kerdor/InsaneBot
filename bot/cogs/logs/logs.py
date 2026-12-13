@@ -3,9 +3,10 @@ import logging
 import disnake
 from disnake.ext import commands
 
-from bot import embeds, perms
-from bot.logmanager import CATEGORIES, LogManager
-from bot.logsettings import MAX_WATCHED_ROLES, LogSettings, toggle_choices, toggle_label
+from bot.ui import embeds
+from bot.utils import perms
+from bot.logsys.logmanager import CATEGORIES, LogManager
+from bot.logsys.logsettings import MAX_WATCHED_ROLES, LogSettings, toggle_choices, toggle_label
 
 log = logging.getLogger("insanebot.logs")
 

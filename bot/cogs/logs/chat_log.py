@@ -7,8 +7,8 @@ from typing import Union
 import disnake
 from disnake.ext import commands, tasks
 
-from bot import embeds
-from bot.audit import find_audit_entry
+from bot.ui import embeds
+from bot.utils.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.chat_log")
 

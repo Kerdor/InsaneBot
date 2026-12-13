@@ -16,8 +16,8 @@ from collections import deque
 import disnake
 from disnake.ext import commands
 
-from bot import embeds
-from bot.audit import find_audit_entry
+from bot.ui import embeds
+from bot.utils.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.guild_log")
 

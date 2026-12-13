@@ -14,8 +14,9 @@ import logging
 import disnake
 from disnake.ext import commands
 
-from bot import embeds, perms
-from bot.audit import find_audit_entry
+from bot.ui import embeds
+from bot.utils import perms
+from bot.utils.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.server_log")
 

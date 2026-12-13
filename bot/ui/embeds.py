@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import disnake
 
-from bot import perms
+from bot.utils import perms
 
 # ---------- стиль ----------
 FOOTER = "InsaneBot"

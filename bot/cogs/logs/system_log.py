@@ -30,11 +30,11 @@ from pathlib import Path
 import disnake
 from disnake.ext import commands, tasks
 
-from bot import embeds
+from bot.ui import embeds
 
 log = logging.getLogger("insanebot.system")
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]  # bot/cogs/system_log.py -> папка проекта
+PROJECT_ROOT = Path(__file__).resolve().parents[3]  # bot/cogs/logs/system_log.py -> папка проекта
 
 MIN_DOWNTIME = 5          # потерю связи короче этого (в секундах) не пишем
 DEDUP_WINDOW = 60         # одинаковая ошибка не чаще раза в столько секунд

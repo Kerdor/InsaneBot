@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import disnake
 
-from bot import embeds
+from bot.ui import embeds
 
 log = logging.getLogger("insanebot.logs")
 

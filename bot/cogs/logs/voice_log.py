@@ -14,9 +14,9 @@ from typing import Union
 import disnake
 from disnake.ext import commands
 
-from bot import embeds
-from bot.audit import find_audit_entry
-from bot.cogs.voice_tracker import VoiceChange
+from bot.ui import embeds
+from bot.utils.audit import find_audit_entry
+from bot.cogs.voice.voice_tracker import VoiceChange
 
 log = logging.getLogger("insanebot.voice_log")
 

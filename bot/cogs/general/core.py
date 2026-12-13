@@ -3,7 +3,7 @@ import logging
 import disnake
 from disnake.ext import commands
 
-from bot import embeds
+from bot.ui import embeds
 
 log = logging.getLogger("insanebot.core")
 
