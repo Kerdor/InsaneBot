@@ -42,14 +42,14 @@ class ServerLog(commands.Cog):
         return entry.user.id if entry is not None and entry.user is not None else None
 
     async def _dangerous(self, guild: disnake.Guild) -> frozenset:
-        """Набор опасных прав сервера: список по умолчанию с учётом /logs danger."""
+        """Набор опасных прав сервера: список по умолчанию с учётом /settings."""
         settings = getattr(self.bot, "log_settings", None)
         if settings is None:
             return perms.DEFAULT_DANGEROUS
         return await settings.dangerous(guild.id)
 
     async def _is_watched(self, guild: disnake.Guild, role_id: int) -> bool:
-        """Стоит ли роль в списке отслеживаемых (/logs watch)."""
+        """Стоит ли роль в списке отслеживаемых (/settings)."""
         settings = getattr(self.bot, "log_settings", None)
         return settings is not None and role_id in await settings.watched(guild.id)
 

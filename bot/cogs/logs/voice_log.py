@@ -3,13 +3,13 @@
 Стримы, камеру, самомут и самодеафен не логируем. Вход/выход/перемещение берём
 из событий трекера (voice_tracker.py), серверный мут и деафен смотрим сами.
 
-Игнор-список (/voicelog ignore): голосовые каналы и категории, события в которых
+Игнор-список (/settings → Логи → Игнор голоса): голосовые каналы и категории, события в которых
 не пишутся. Вход и выход в игнорируемом канале пропускаются, перемещение пишется,
 если хотя бы один из двух каналов не игнорируется. Рейтингу по голосу это не мешает:
 трекер время считает независимо.
 """
 import logging
-from typing import Union
+
 
 import disnake
 from disnake.ext import commands
@@ -23,11 +23,7 @@ log = logging.getLogger("insanebot.voice_log")
 
 Inter = disnake.ApplicationCommandInteraction
 
-IgnorableVoice = Union[
-    disnake.VoiceChannel,
-    disnake.StageChannel,
-    disnake.CategoryChannel,
-]
+
 
 
 class VoiceLog(commands.Cog):
@@ -134,59 +130,6 @@ class VoiceLog(commands.Cog):
             member.guild,
             embeds.voice_restrict(member, attr, enabled, after.channel, moderator_id=moderator_id),
             event="voice.restrict",
-        )
-
-    # ---------- настройка игнор-списка ----------
-
-    @commands.slash_command(name="voicelog", description="Настройка логов голоса")
-    @commands.default_member_permissions(manage_guild=True)
-    @commands.has_permissions(manage_guild=True)
-    async def voicelog_group(self, inter: Inter):
-        pass
-
-    @voicelog_group.sub_command(name="ignore", description="Не логировать голосовой канал или категорию")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_add(
-        self,
-        inter: Inter,
-        channel: IgnorableVoice = commands.Param(description="Голосовой канал или категория"),
-    ):
-        await self.bot.db.add_voice_ignored(inter.guild.id, channel.id)
-        (await self._ignored(inter.guild.id)).add(channel.id)
-        await inter.response.send_message(
-            embed=embeds.notice(f"Логи голоса не ведутся: {channel.mention}"), ephemeral=True
-        )
-
-    @voicelog_group.sub_command(name="unignore", description="Снова логировать канал или категорию")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_remove(
-        self,
-        inter: Inter,
-        channel: IgnorableVoice = commands.Param(description="Голосовой канал или категория"),
-    ):
-        removed = await self.bot.db.remove_voice_ignored(inter.guild.id, channel.id)
-        (await self._ignored(inter.guild.id)).discard(channel.id)
-        embed = (
-            embeds.notice(f"Логи голоса снова ведутся: {channel.mention}")
-            if removed
-            else embeds.error("Этого канала нет в списке игнорируемых.")
-        )
-        await inter.response.send_message(embed=embed, ephemeral=True)
-
-    @voicelog_group.sub_command(name="ignored", description="Список игнорируемых каналов")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_list(self, inter: Inter):
-        ids = sorted(await self._ignored(inter.guild.id))
-        if not ids:
-            await inter.response.send_message(
-                embed=embeds.notice("Игнорируемых каналов нет", "info"), ephemeral=True
-            )
-            return
-        body = "\n".join(f"<#{cid}>" for cid in ids[:40])
-        if len(ids) > 40:
-            body += f"\n-# и ещё {len(ids) - 40}"
-        await inter.response.send_message(
-            embed=embeds.event_log("🔇 Игнорируемые голосовые каналы", body), ephemeral=True
         )
 
 

@@ -2,7 +2,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Union
+
 
 import disnake
 from disnake.ext import commands, tasks
@@ -20,12 +20,7 @@ FLUSH_SECONDS = 5     # как часто сбрасывать накоплен�
 BUFFER_LIMIT = 5000   # предохранитель, если БД вдруг недоступна
 MAX_FILE_CHARS = 500_000  # потолок размера .txt к массовому удалению
 
-IgnorableChannel = Union[
-    disnake.TextChannel,
-    disnake.VoiceChannel,
-    disnake.CategoryChannel,
-    disnake.ForumChannel,
-]
+
 
 
 def _stamp(unix: int) -> str:
@@ -375,59 +370,6 @@ class ChatLog(commands.Cog):
         else:
             self._send(guild, embed)
         await self._forget(payload.message_ids)
-
-    # ---------- настройка игнор-списка ----------
-
-    @commands.slash_command(name="chatlog", description="Настройка логов чата")
-    @commands.default_member_permissions(manage_guild=True)
-    @commands.has_permissions(manage_guild=True)
-    async def chatlog_group(self, inter: Inter):
-        pass
-
-    @chatlog_group.sub_command(name="ignore", description="Не логировать канал или категорию")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_add(
-        self,
-        inter: Inter,
-        channel: IgnorableChannel = commands.Param(description="Канал или категория"),
-    ):
-        await self.bot.db.add_ignored_channel(inter.guild.id, channel.id)
-        (await self._ignored(inter.guild.id)).add(channel.id)
-        await inter.response.send_message(
-            embed=embeds.notice(f"Логи чата не ведутся: {channel.mention}"), ephemeral=True
-        )
-
-    @chatlog_group.sub_command(name="unignore", description="Снова логировать канал или категорию")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_remove(
-        self,
-        inter: Inter,
-        channel: IgnorableChannel = commands.Param(description="Канал или категория"),
-    ):
-        removed = await self.bot.db.remove_ignored_channel(inter.guild.id, channel.id)
-        (await self._ignored(inter.guild.id)).discard(channel.id)
-        embed = (
-            embeds.notice(f"Логи чата снова ведутся: {channel.mention}")
-            if removed
-            else embeds.error("Этого канала нет в списке игнорируемых.")
-        )
-        await inter.response.send_message(embed=embed, ephemeral=True)
-
-    @chatlog_group.sub_command(name="ignored", description="Список игнорируемых каналов")
-    @commands.has_permissions(manage_guild=True)
-    async def ignore_list(self, inter: Inter):
-        ids = sorted(await self._ignored(inter.guild.id))
-        if not ids:
-            await inter.response.send_message(
-                embed=embeds.notice("Игнорируемых каналов нет", "info"), ephemeral=True
-            )
-            return
-        body = "\n".join(f"<#{cid}>" for cid in ids[:40])
-        if len(ids) > 40:
-            body += f"\n-# и ещё {len(ids) - 40}"
-        await inter.response.send_message(
-            embed=embeds.event_log("🙈 Игнорируемые каналы", body), ephemeral=True
-        )
 
 
 def setup(bot: commands.InteractionBot):

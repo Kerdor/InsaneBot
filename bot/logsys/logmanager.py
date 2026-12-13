@@ -73,7 +73,7 @@ class LogManager:
     def _put(self, guild: disnake.Guild, category: str, item, event: str | None = None) -> None:
         if category not in CATEGORIES:
             raise ValueError(f"Неизвестная категория логов: {category}")
-        # категорию или событие выключили командой /logs disable: запись не копим
+        # категорию или событие выключили в /settings: запись не копим
         settings = getattr(self.bot, "log_settings", None)
         if settings is not None and settings.is_disabled(guild.id, category, event):
             return

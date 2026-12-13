@@ -170,7 +170,7 @@ class SystemLog(commands.Cog):
 
         async def send_now(guild: disnake.Guild) -> None:
             if settings is not None and settings.is_disabled(guild.id, "system"):
-                return  # категорию «Система» выключили командой /logs disable
+                return  # категорию «Система» выключили в /settings
             try:
                 thread = await logs.ensure_thread(guild, "system")
                 if thread is None:
