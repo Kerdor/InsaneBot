@@ -15,6 +15,7 @@ import disnake
 from disnake.ext import commands
 
 from bot.ui import embeds
+from bot.ui.settings import ToggleListPage
 from bot.utils.audit import find_audit_entry
 from bot.cogs.voice.voice_tracker import VoiceChange
 
@@ -33,6 +34,26 @@ class VoiceLog(commands.Cog):
     def __init__(self, bot: commands.InteractionBot):
         self.bot = bot
         self._ignore_cache: dict[int, set[int]] = {}
+        bot.settings.register(
+            ToggleListPage(
+                key="voice_ignore",
+                category="logs",
+                title="Игнор голоса",
+                icon="🔇",
+                order=40,
+                summary="Голосовые каналы и категории, где не ведётся лог голоса",
+                kind="channel",
+                channel_types=[
+                    disnake.ChannelType.voice,
+                    disnake.ChannelType.stage_voice,
+                    disnake.ChannelType.category,
+                ],
+                get=self._ignored,
+                add=self._ignore_add,
+                remove=self._ignore_remove,
+                intro="Касается только логов. Рейтинг по голосу получит свой список.",
+            )
+        )
 
     def _send(self, guild: disnake.Guild, embed: disnake.Embed, event: str | None = None) -> None:
         logs = getattr(self.bot, "logs", None)
@@ -48,6 +69,14 @@ class VoiceLog(commands.Cog):
         if guild_id not in self._ignore_cache:
             self._ignore_cache[guild_id] = await self.bot.db.get_voice_ignored(guild_id)
         return self._ignore_cache[guild_id]
+
+    async def _ignore_add(self, guild_id: int, channel_id: int) -> None:
+        await self.bot.db.add_voice_ignored(guild_id, channel_id)
+        (await self._ignored(guild_id)).add(channel_id)
+
+    async def _ignore_remove(self, guild_id: int, channel_id: int) -> None:
+        await self.bot.db.remove_voice_ignored(guild_id, channel_id)
+        (await self._ignored(guild_id)).discard(channel_id)
 
     async def _is_ignored(self, guild_id: int, channel) -> bool:
         """Канал игнорируется сам или через свою категорию."""

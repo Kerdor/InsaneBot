@@ -1004,3 +1004,12 @@ def system_error_repeats(source: str, error_name: str, count: int, seconds: int)
         f"**Повторов** {ARROW} {count} за {fmt_duration(seconds)}",
     ]
     return _event("warn", f"{ICONS['warn']} Ошибка повторяется", lines)
+
+
+# ---------- панель /settings ----------
+def settings_panel(title: str, lines: list[str], *, icon: str = "⚙️", note: str | None = None) -> disnake.Embed:
+    """Экран панели настроек. note: результат последнего действия, цитатой сверху."""
+    body = list(lines)
+    if note:
+        body = [quote(note), ""] + body
+    return _embed("info", title=f"{icon} {title}", description=_fit("\n".join(body)))

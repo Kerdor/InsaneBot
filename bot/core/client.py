@@ -6,6 +6,7 @@ from disnake.ext import commands
 
 from bot.core import config
 from bot.core.database import Database
+from bot.ui.settings import SettingsRegistry
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,6 +27,7 @@ class InsaneBot(commands.InteractionBot):
             max_messages=5000,
         )
         self.db = Database(config.DB_PATH)
+        self.settings = SettingsRegistry()  # страницы /settings: cog'и регистрируют их в __init__
         self.load_extensions("bot/cogs")
 
     async def start(self, *args, **kwargs):

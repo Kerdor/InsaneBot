@@ -8,6 +8,7 @@ import disnake
 from disnake.ext import commands, tasks
 
 from bot.ui import embeds
+from bot.ui.settings import ToggleListPage
 from bot.utils.audit import find_audit_entry
 
 log = logging.getLogger("insanebot.chat_log")
@@ -42,6 +43,28 @@ class ChatLog(commands.Cog):
         self.bot = bot
         self._ignore_cache: dict[int, set[int]] = {}
         self._buffer: dict[int, dict] = {}  # сообщения, ещё не записанные в БД
+        bot.settings.register(
+            ToggleListPage(
+                key="chat_ignore",
+                category="logs",
+                title="Игнор чата",
+                icon="🙈",
+                order=30,
+                summary="Каналы и категории, где не ведётся лог чата",
+                kind="channel",
+                channel_types=[
+                    disnake.ChannelType.text,
+                    disnake.ChannelType.news,
+                    disnake.ChannelType.voice,
+                    disnake.ChannelType.category,
+                    disnake.ChannelType.forum,
+                ],
+                get=self._ignored,
+                add=self._ignore_add,
+                remove=self._ignore_remove,
+                intro="Категория в списке отключает логи для всех каналов внутри.",
+            )
+        )
 
     def cog_unload(self) -> None:
         self._flush_loop.cancel()
@@ -132,6 +155,14 @@ class ChatLog(commands.Cog):
         if guild_id not in self._ignore_cache:
             self._ignore_cache[guild_id] = await self.bot.db.get_ignored_channels(guild_id)
         return self._ignore_cache[guild_id]
+
+    async def _ignore_add(self, guild_id: int, channel_id: int) -> None:
+        await self.bot.db.add_ignored_channel(guild_id, channel_id)
+        (await self._ignored(guild_id)).add(channel_id)
+
+    async def _ignore_remove(self, guild_id: int, channel_id: int) -> None:
+        await self.bot.db.remove_ignored_channel(guild_id, channel_id)
+        (await self._ignored(guild_id)).discard(channel_id)
 
     async def _skip(self, guild: disnake.Guild, channel_id: int) -> bool:
         """Не логируем игнорируемые каналы и сам форум логов (иначе получится петля)."""

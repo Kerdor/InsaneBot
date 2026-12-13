@@ -7,6 +7,7 @@ from bot.ui import embeds
 from bot.utils import perms
 from bot.logsys.logmanager import CATEGORIES, LogManager
 from bot.logsys.logsettings import MAX_WATCHED_ROLES, LogSettings, toggle_choices, toggle_label
+from bot.logsys.settings_pages import register_log_pages
 
 log = logging.getLogger("insanebot.logs")
 
@@ -75,6 +76,7 @@ class Logs(commands.Cog):
         self.bot = bot
         bot.logs = LogManager(bot)  # остальные cog'и пишут логи через bot.logs.send(...)
         bot.log_settings = LogSettings(bot)  # опасные права и отслеживаемые роли для акцентов
+        register_log_pages(bot)  # страницы категории «Логи» в /settings
 
     def cog_unload(self) -> None:
         self.bot.logs.shutdown()
