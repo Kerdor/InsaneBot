@@ -32,6 +32,13 @@ class Core(commands.Cog):
             log.exception(
                 "Ошибка в команде %s", inter.application_command.name, exc_info=error
             )
+            # в логи «Система»: в error обёртка CommandInvokeError, настоящая ошибка в .original
+            self.bot.dispatch(
+                "system_error",
+                f"команда /{inter.application_command.qualified_name}",
+                getattr(error, "original", error),
+                inter,
+            )
             text = "Что-то пошло не так. Я уже записал ошибку в лог."
 
         embed = embeds.error(text)

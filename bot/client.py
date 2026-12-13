@@ -1,4 +1,5 @@
 import logging
+import sys
 
 import disnake
 from disnake.ext import commands
@@ -32,8 +33,20 @@ class InsaneBot(commands.InteractionBot):
         await super().start(*args, **kwargs)
 
     async def close(self):
+        # запись об остановке уходит до закрытия БД и соединения: ей нужны оба
+        system_log = self.get_cog("SystemLog")
+        if system_log is not None:
+            await system_log.log_shutdown()
         await self.db.close()
         await super().close()
+
+    async def on_error(self, event_method, *args, **kwargs):
+        # стандартное поведение: трейсбэк в консоль
+        await super().on_error(event_method, *args, **kwargs)
+        exc = sys.exc_info()[1]
+        # ошибку самого обработчика system_error не пересылаем: получится бесконечный круг
+        if exc is not None and event_method != "on_system_error":
+            self.dispatch("system_error", f"событие {event_method}", exc, None)
 
     async def on_ready(self):
         log.info("Бот запущен как %s (id=%s)", self.user, self.user.id)

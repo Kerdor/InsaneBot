@@ -951,3 +951,56 @@ def webhook_changed(
         lines.append(f"**Кем** {ARROW} <@{moderator_id}>")
     lines.append(f"-# ID {webhook_id}")
     return _event(colors[kind], f"{ICONS['webhook']} {titles[kind]}", lines)
+
+# ---------- логи «Система» ----------
+# иконка добавлена сюда, чтобы не править словарь ICONS; при желании перенеси её в него
+ICONS.update({"system": "🤖"})
+
+
+def bot_started(disnake_version: str, python_version: str, latency_ms: int | None, guilds: int) -> disnake.Embed:
+    lines = [
+        f"**Версия disnake** {ARROW} {disnake_version}",
+        f"**Python** {ARROW} {python_version}",
+    ]
+    if latency_ms is not None:
+        lines.append(f"**Задержка** {ARROW} {latency_ms} мс")
+    lines.append(f"**Серверов** {ARROW} {guilds}")
+    return _event("join", f"{ICONS['system']} Бот запущен", lines)
+
+
+def bot_stopped(uptime_seconds: int) -> disnake.Embed:
+    lines = [f"**Проработал** {ARROW} {fmt_duration(uptime_seconds)}"]
+    return _event("leave", f"{ICONS['system']} Бот остановлен", lines)
+
+
+def connection_restored(down_seconds: int) -> disnake.Embed:
+    lines = [f"**Связи не было** {ARROW} {fmt_duration(down_seconds)}"]
+    return _event("info", f"{ICONS['system']} Соединение восстановлено", lines)
+
+
+def system_error(
+    source: str, error_name: str, message: str, *, user_id=None, channel_id=None, repeats: int = 0
+) -> disnake.Embed:
+    """Ошибка бота. Трейсбэк прикладывается файлом отдельно (LogManager.send_file)."""
+    lines = [
+        f"**Где** {ARROW} {clean(source, 100)}",
+        f"**Ошибка** {ARROW} {clean(error_name, 100)}",
+    ]
+    if message and message.strip():
+        lines.append(quote(clean(message, 300)))
+    if user_id:
+        lines.append(f"**Вызвал** {ARROW} <@{user_id}>")
+    if channel_id:
+        lines.append(f"**Канал** {ARROW} <#{channel_id}>")
+    if repeats:
+        lines.append(f"-# с прошлой записи повторилась ещё {repeats} раз")
+    return _event("danger", f"{ICONS['warn']} Ошибка бота", lines)
+
+
+def system_error_repeats(source: str, error_name: str, count: int, seconds: int) -> disnake.Embed:
+    lines = [
+        f"**Где** {ARROW} {clean(source, 100)}",
+        f"**Ошибка** {ARROW} {clean(error_name, 100)}",
+        f"**Повторов** {ARROW} {count} за {fmt_duration(seconds)}",
+    ]
+    return _event("warn", f"{ICONS['warn']} Ошибка повторяется", lines)
