@@ -1013,3 +1013,28 @@ def settings_panel(title: str, lines: list[str], *, icon: str = "⚙️", note: 
     if note:
         body = [quote(note), ""] + body
     return _embed("info", title=f"{icon} {title}", description=_fit("\n".join(body)))
+
+
+
+# ---------- профиль ----------
+def _minutes(total: int) -> str:
+    """Минуты в виде '1 ч 30 мин' (fmt_duration для нуля даёт '0 с', нам нужно '0 мин')."""
+    return fmt_duration(total * 60) if total else "0 мин"
+
+
+def profile_card(member, *, voice: dict) -> disnake.Embed:
+    """/profile: voice = {'today', 'week', 'month', 'total'} в минутах."""
+    lines = [
+        f"**Участник** {ARROW} {member.mention}",
+        "",
+        f"**{ICONS['voice']} Голос**",
+        f"Сегодня {ARROW} {_minutes(voice['today'])}",
+        f"7 дней {ARROW} {_minutes(voice['week'])}",
+        f"30 дней {ARROW} {_minutes(voice['month'])}",
+        f"Всего {ARROW} {_minutes(voice['total'])}",
+        "-# Засчитанное время: не считаются AFK, игнорируемые каналы, одиночество и деафен.",
+        f"-# ID {member.id}",
+    ]
+    embed = _embed("info", title=f"{ICONS['profile']} Профиль", description=_fit("\n".join(lines)))
+    embed.set_thumbnail(url=member.display_avatar.url)
+    return embed
