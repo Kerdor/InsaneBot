@@ -154,6 +154,17 @@ class Database:
             )
             """
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS top_panels (
+                guild_id INTEGER NOT NULL,
+                board TEXT NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, board)
+            )
+            """
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -556,6 +567,42 @@ class Database:
         ) as cur:
             rows = await cur.fetchall()
         return {row["channel_id"] for row in rows}
+
+    # ---------- витрина рейтинга ----------
+
+    async def set_top_panel(self, guild_id: int, board: str, channel_id: int, message_id: int) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO top_panels (guild_id, board, channel_id, message_id) VALUES (?, ?, ?, ?)
+            ON CONFLICT (guild_id, board) DO UPDATE
+            SET channel_id = excluded.channel_id, message_id = excluded.message_id
+            """,
+            (guild_id, board, channel_id, message_id),
+        )
+        await self.conn.commit()
+
+    async def get_top_panel(self, guild_id: int, board: str) -> tuple[int, int] | None:
+        """(channel_id, message_id) или None."""
+        async with self.conn.execute(
+            "SELECT channel_id, message_id FROM top_panels WHERE guild_id = ? AND board = ?",
+            (guild_id, board),
+        ) as cur:
+            row = await cur.fetchone()
+        return (row["channel_id"], row["message_id"]) if row else None
+
+    async def get_top_panels(self, board: str) -> list[tuple[int, int, int]]:
+        """[(guild_id, channel_id, message_id)] по всем серверам."""
+        async with self.conn.execute(
+            "SELECT guild_id, channel_id, message_id FROM top_panels WHERE board = ?", (board,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [(r["guild_id"], r["channel_id"], r["message_id"]) for r in rows]
+
+    async def delete_top_panel(self, guild_id: int, board: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM top_panels WHERE guild_id = ? AND board = ?", (guild_id, board)
+        )
+        await self.conn.commit()
 
     async def close(self) -> None:
         if self.conn:

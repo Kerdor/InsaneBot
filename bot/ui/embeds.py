@@ -1056,3 +1056,20 @@ def top_board(title: str, icon: str, period: str, rows, me=None) -> disnake.Embe
         lines.append("-# Тебя нет в рейтинге за этот период.")
     lines.append("-# Ушедшие с сервера скрыты, при возвращении появятся снова.")
     return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))
+
+
+
+# ---------- витрина рейтинга ----------
+def top_panel(title: str, icon: str, period: str, rows, updated) -> disnake.Embed:
+    """Публичная витрина в канале: rows = [(место, user_id, значение_текстом)]."""
+    lines = [f"**Период** {ARROW} {period}", ""]
+    if rows:
+        lines += [f"**{place}.** <@{uid}> {ARROW} {value}" for place, uid, value in rows]
+    else:
+        lines.append("*За этот период пока никого.*")
+    lines += [
+        "",
+        f"-# Обновлено {ts(updated, 'R')}, дальше раз в час.",
+        "-# Кнопки ниже: топ за другой период и твоё место (увидишь только ты).",
+    ]
+    return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))
