@@ -521,6 +521,20 @@ class Database:
             row = await cur.fetchone()
         return {"today": row["today"], "week": row["week"], "month": row["month"], "total": row["total"]}
 
+    async def get_voice_ranking(self, guild_id: int, since_day: str | None) -> list[tuple[int, int]]:
+        """[(user_id, минуты)] по убыванию; since_day: с этой даты включительно, None = всё время."""
+        async with self.conn.execute(
+            """
+            SELECT user_id, SUM(minutes) AS total FROM voice_daily
+            WHERE guild_id = ? AND day >= ?
+            GROUP BY user_id HAVING total > 0
+            ORDER BY total DESC, user_id
+            """,
+            (guild_id, since_day or ""),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [(row["user_id"], row["total"]) for row in rows]
+
     async def add_rating_ignored(self, guild_id: int, channel_id: int) -> None:
         await self.conn.execute(
             "INSERT OR IGNORE INTO voice_rating_ignored (guild_id, channel_id) VALUES (?, ?)",

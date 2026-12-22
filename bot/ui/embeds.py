@@ -1038,3 +1038,21 @@ def profile_card(member, *, voice: dict) -> disnake.Embed:
     embed = _embed("info", title=f"{ICONS['profile']} Профиль", description=_fit("\n".join(lines)))
     embed.set_thumbnail(url=member.display_avatar.url)
     return embed
+
+
+
+# ---------- топ ----------
+def top_board(title: str, icon: str, period: str, rows, me=None) -> disnake.Embed:
+    """/top: rows = [(место, user_id, значение_текстом)], me = (место, значение_текстом) или None."""
+    lines = [f"**Период** {ARROW} {period}", ""]
+    if rows:
+        lines += [f"**{place}.** <@{uid}> {ARROW} {value}" for place, uid, value in rows]
+    else:
+        lines.append("*За этот период пока никого.*")
+    lines.append("")
+    if me is not None:
+        lines.append(f"**Твоё место** {ARROW} {me[0]} · {me[1]}")
+    else:
+        lines.append("-# Тебя нет в рейтинге за этот период.")
+    lines.append("-# Ушедшие с сервера скрыты, при возвращении появятся снова.")
+    return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))

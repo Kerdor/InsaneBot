@@ -7,6 +7,7 @@ from disnake.ext import commands
 from bot.core import config
 from bot.core.database import Database
 from bot.ui.settings import SettingsRegistry
+from bot.ui.top import TopRegistry
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,6 +29,7 @@ class InsaneBot(commands.InteractionBot):
         )
         self.db = Database(config.DB_PATH)
         self.settings = SettingsRegistry()  # страницы /settings: cog'и регистрируют их в __init__
+        self.tops = TopRegistry()  # разделы /top: cog'и регистрируют их в __init__
         self.load_extensions("bot/cogs")
 
     async def start(self, *args, **kwargs):

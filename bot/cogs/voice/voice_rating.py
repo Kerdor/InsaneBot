@@ -15,17 +15,21 @@
 Дни считаются по МСК (UTC+3, без перехода на летнее время).
 """
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import disnake
 from disnake.ext import commands, tasks
 
+from bot.ui import embeds
 from bot.ui.settings import ToggleListPage
+from bot.ui.top import TopBoard
 
 log = logging.getLogger("insanebot.voice_rating")
 
 MSK = timezone(timedelta(hours=3))
 PULSE_SECONDS = 60
+TOP_CACHE_SECONDS = 60  # как долго держим топ из БД, чтобы кнопками его не долбили
 
 
 def period_starts(now: datetime | None = None) -> dict[str, str]:
@@ -55,10 +59,43 @@ def countable_members(channel) -> list[disnake.Member]:
     return active if len(active) >= 2 else []
 
 
+class VoiceBoard(TopBoard):
+    """Раздел «Голос» в /top. Ушедших с сервера скрываем: вернутся, и минуты вернутся с ними."""
+
+    key = "voice"
+    title = "Голос"
+    icon = "🔊"
+    order = 10
+
+    def __init__(self, bot: commands.InteractionBot):
+        self.bot = bot
+        self._cache: dict[tuple[int, str | None], tuple[float, list[tuple[int, int]]]] = {}
+
+    async def ranking(self, guild: disnake.Guild, period: str) -> list[tuple[int, int]]:
+        since = None if period == "all" else period_starts()[period]
+        key = (guild.id, since)
+        now = time.monotonic()
+        hit = self._cache.get(key)
+        if hit is None or now - hit[0] >= TOP_CACHE_SECONDS:
+            raw = await self.bot.db.get_voice_ranking(guild.id, since)
+            # заодно выкидываем устаревшие записи (прошлые дни), чтобы кеш не рос
+            self._cache = {
+                k: v for k, v in self._cache.items() if now - v[0] < TOP_CACHE_SECONDS
+            }
+            self._cache[key] = (now, raw)
+        else:
+            raw = hit[1]
+        return [(uid, minutes) for uid, minutes in raw if guild.get_member(uid) is not None]
+
+    def fmt(self, value: int) -> str:
+        return embeds.fmt_duration(value * 60)
+
+
 class VoiceRating(commands.Cog):
     def __init__(self, bot: commands.InteractionBot):
         self.bot = bot
         self._ignore_cache: dict[int, set[int]] = {}
+        bot.tops.register(VoiceBoard(bot))
         bot.settings.register(
             ToggleListPage(
                 key="rating_ignore",
