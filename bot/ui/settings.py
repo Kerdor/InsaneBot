@@ -32,6 +32,7 @@ CATEGORIES = {
     "logs": ("Логи", "🧾"),
     "moderation": ("Модерация", "🛡️"),
     "voice": ("Голос", "🔊"),
+    "tickets": ("Тикеты", "🎫"),
 }
 
 
@@ -186,7 +187,8 @@ class Panel(ui.View):
             )
             for p in self.bot.settings.pages(category)
         ]
-        if not options:
+        # на самой странице переключать не на что, если она в категории одна
+        if not options or (current is not None and len(options) == 1):
             return
 
         async def switch(inter, values):

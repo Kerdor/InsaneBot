@@ -163,6 +163,10 @@ class ChatLog(commands.Cog):
         """Не логируем игнорируемые каналы и сам форум логов (иначе получится петля)."""
         ids = {channel_id}
         channel = guild.get_channel_or_thread(channel_id)
+        # ветки тикетов не логируем (архивной ветки в кеше нет, поэтому и при None)
+        if channel is None or isinstance(channel, disnake.Thread):
+            if await self.bot.db.get_ticket_by_thread(channel_id) is not None:
+                return True
         if isinstance(channel, disnake.Thread):
             forum_id = await self.bot.db.get_log_forum(guild.id)
             if forum_id is not None and channel.parent_id == forum_id:

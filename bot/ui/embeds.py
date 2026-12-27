@@ -1073,3 +1073,47 @@ def top_panel(title: str, icon: str, period: str, rows, updated) -> disnake.Embe
         "-# Кнопки ниже: топ за другой период и твоё место (увидишь только ты).",
     ]
     return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))
+
+
+# ---------- тикеты ----------
+ICONS.update({"ticket": "🎫"})
+
+
+def ticket_panel() -> disnake.Embed:
+    lines = [
+        "Есть вопрос или жалоба? Нажми кнопку и опиши, что случилось.",
+        "-# Откроется отдельная ветка: её видят только ты и поддержка.",
+    ]
+    return _embed("info", title=f"{ICONS['ticket']} Поддержка", description="\n".join(lines))
+
+
+def ticket_opened(number: int, user_id: int, topic: str) -> disnake.Embed:
+    lines = [
+        f"**Автор** {ARROW} <@{user_id}>",
+        quote(clean(topic, 1000)),
+        "-# Переписка сохраняется при закрытии тикета.",
+    ]
+    return _embed("info", title=f"{ICONS['ticket']} Тикет #{number}", description=_fit("\n".join(lines)))
+
+
+def ticket_closed(number: int, closer_id: int) -> disnake.Embed:
+    return _embed("leave", description=f"🔒 Тикет #{number} закрыл <@{closer_id}>")
+
+
+def ticket_log_opened(number: int, user_id: int, thread_id: int, topic: str) -> disnake.Embed:
+    lines = [
+        f"**Автор** {ARROW} <@{user_id}>",
+        f"**Ветка** {ARROW} <#{thread_id}>",
+        quote(clean(topic, 500)),
+    ]
+    return _event("join", f"{ICONS['ticket']} Тикет #{number} открыт", lines)
+
+
+def ticket_log_closed(number: int, user_id: int, closer_id: int, thread_id: int, count: int) -> disnake.Embed:
+    lines = [
+        f"**Автор** {ARROW} <@{user_id}>",
+        f"**Закрыл** {ARROW} <@{closer_id}>",
+        f"**Ветка** {ARROW} <#{thread_id}>",
+        f"**Сообщений** {ARROW} {count}",
+    ]
+    return _event("leave", f"{ICONS['ticket']} Тикет #{number} закрыт", lines)

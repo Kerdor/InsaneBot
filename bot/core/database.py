@@ -165,6 +165,38 @@ class Database:
             )
             """
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ticket_config (
+                guild_id INTEGER PRIMARY KEY,
+                channel_id INTEGER,
+                message_id INTEGER,
+                role_id INTEGER
+            )
+            """
+        )
+        async with self.conn.execute("PRAGMA table_info(ticket_config)") as cur:
+            columns = [row["name"] for row in await cur.fetchall()]
+        if "threads_channel_id" not in columns:
+            await self.conn.execute("ALTER TABLE ticket_config ADD COLUMN threads_channel_id INTEGER")
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tickets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                thread_id INTEGER,
+                topic TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                closed_by INTEGER,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                closed_at TEXT
+            )
+            """
+        )
+        await self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets (thread_id)"
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -601,6 +633,83 @@ class Database:
     async def delete_top_panel(self, guild_id: int, board: str) -> None:
         await self.conn.execute(
             "DELETE FROM top_panels WHERE guild_id = ? AND board = ?", (guild_id, board)
+        )
+        await self.conn.commit()
+
+    # ---------- тикеты ----------
+
+    async def get_ticket_config(self, guild_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM ticket_config WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def set_ticket_panel(self, guild_id: int, channel_id: int | None, message_id: int | None) -> None:
+        await self.conn.execute(
+            "INSERT INTO ticket_config (guild_id, channel_id, message_id) VALUES (?, ?, ?) "
+            "ON CONFLICT (guild_id) DO UPDATE SET "
+            "channel_id = excluded.channel_id, message_id = excluded.message_id",
+            (guild_id, channel_id, message_id),
+        )
+        await self.conn.commit()
+
+    async def set_ticket_role(self, guild_id: int, role_id: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO ticket_config (guild_id, role_id) VALUES (?, ?) "
+            "ON CONFLICT (guild_id) DO UPDATE SET role_id = excluded.role_id",
+            (guild_id, role_id),
+        )
+        await self.conn.commit()
+
+    async def set_ticket_threads_channel(self, guild_id: int, channel_id: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO ticket_config (guild_id, threads_channel_id) VALUES (?, ?) "
+            "ON CONFLICT (guild_id) DO UPDATE SET threads_channel_id = excluded.threads_channel_id",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+
+    async def add_ticket(self, guild_id: int, user_id: int, topic: str) -> int:
+        cur = await self.conn.execute(
+            "INSERT INTO tickets (guild_id, user_id, topic) VALUES (?, ?, ?)",
+            (guild_id, user_id, topic),
+        )
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def set_ticket_thread(self, ticket_id: int, thread_id: int) -> None:
+        await self.conn.execute("UPDATE tickets SET thread_id = ? WHERE id = ?", (thread_id, ticket_id))
+        await self.conn.commit()
+
+    async def delete_ticket(self, ticket_id: int) -> None:
+        await self.conn.execute("DELETE FROM tickets WHERE id = ?", (ticket_id,))
+        await self.conn.commit()
+
+    async def get_open_ticket(self, guild_id: int, user_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND status = 'open'",
+            (guild_id, user_id),
+        ) as cur:
+            return await cur.fetchone()
+
+    async def get_ticket_by_thread(self, thread_id: int):
+        async with self.conn.execute("SELECT * FROM tickets WHERE thread_id = ?", (thread_id,)) as cur:
+            return await cur.fetchone()
+
+    async def close_ticket(self, ticket_id: int, closed_by: int) -> bool:
+        """True, если тикет был открыт и закрыт именно этим вызовом."""
+        cur = await self.conn.execute(
+            "UPDATE tickets SET status = 'closed', closed_by = ?, closed_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND status = 'open'",
+            (closed_by, ticket_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def reopen_ticket(self, ticket_id: int) -> None:
+        await self.conn.execute(
+            "UPDATE tickets SET status = 'open', closed_by = NULL, closed_at = NULL WHERE id = ?",
+            (ticket_id,),
         )
         await self.conn.commit()
 
