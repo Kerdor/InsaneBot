@@ -1117,3 +1117,42 @@ def ticket_log_closed(number: int, user_id: int, closer_id: int, thread_id: int,
         f"**Сообщений** {ARROW} {count}",
     ]
     return _event("leave", f"{ICONS['ticket']} Тикет #{number} закрыт", lines)
+
+# ---------- апелляции ----------
+_APPEAL_ACTIONS = {"ban": "Бан", "timeout": "Тайм-аут", "warn": "Предупреждение"}
+
+
+def appeal_card(case, text: str, decision=None) -> disnake.Embed:
+    """decision: None или (id админа, что получилось, комментарий)."""
+    lines = [
+        f"**Кто** {ARROW} <@{case['user_id']}> `{case['user_id']}`",
+        f"**Наказание** {ARROW} {_APPEAL_ACTIONS.get(case['action'], case['action'])}",
+        f"**Выдал** {ARROW} <@{case['moderator_id']}>",
+    ]
+    if case["reason"]:
+        lines.append(f"**Причина** {ARROW} {clean(case['reason'], 400)}")
+    lines.append(quote(clean(text, 1000)))
+    if decision:
+        admin_id, outcome, comment = decision
+        lines.append(f"**Решил** {ARROW} <@{admin_id}>: {outcome}")
+        if comment:
+            lines.append(quote(clean(comment, 400)))
+    return _event("info", f"⚖️ Апелляция по кейсу #{case['id']}", lines)
+
+
+def appeal_answer(guild_name: str, case_id: int, accepted: bool, comment: str) -> disnake.Embed:
+    verdict = "принята, наказание снято" if accepted else "отклонена"
+    lines = [f"Апелляция по кейсу `#{case_id}` {verdict}."]
+    if comment:
+        lines.append(quote(clean(comment, 400)))
+    return _embed(
+        "join" if accepted else "leave",
+        title=f"⚖️ Ответ от сервера «{guild_name}»",
+        description=_fit("\n".join(lines)),
+    )
+
+
+def appeal_log(case_id: int, user_id: int, admin_id: int, accepted: bool) -> disnake.Embed:
+    lines = [f"**Кто** {ARROW} <@{user_id}>", f"**Решил** {ARROW} <@{admin_id}>"]
+    title = f"⚖️ Апелляция по кейсу #{case_id} {'принята' if accepted else 'отклонена'}"
+    return _event("join" if accepted else "leave", title, lines)

@@ -114,8 +114,10 @@ class Moderation(commands.Cog):
         embed = embeds.dm_notice(
             action, guild.name, reason, duration=duration, until=until, case_id=case_id
         )
+        appeals = self.bot.get_cog("Appeals")
+        components = await appeals.dm_components(guild.id, action, case_id) if appeals else None
         try:
-            await user.send(embed=embed)
+            await user.send(embed=embed, components=components)
             return True
         except disnake.HTTPException:
             return False

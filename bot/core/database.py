@@ -197,6 +197,25 @@ class Database:
         await self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets (thread_id)"
         )
+        await self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS appeal_config (guild_id INTEGER PRIMARY KEY, channel_id INTEGER)"
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS appeals (
+                guild_id INTEGER NOT NULL,
+                case_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                dm_message_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'pending',
+                decided_by INTEGER,
+                comment TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, case_id)
+            )
+            """
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -712,6 +731,72 @@ class Database:
             (ticket_id,),
         )
         await self.conn.commit()
+
+    # ---------- апелляции ----------
+
+    async def get_appeal_channel(self, guild_id: int) -> int | None:
+        async with self.conn.execute(
+            "SELECT channel_id FROM appeal_config WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return row["channel_id"] if row else None
+
+    async def set_appeal_channel(self, guild_id: int, channel_id: int | None) -> None:
+        await self.conn.execute(
+            "INSERT INTO appeal_config (guild_id, channel_id) VALUES (?, ?) "
+            "ON CONFLICT (guild_id) DO UPDATE SET channel_id = excluded.channel_id",
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+
+    async def add_appeal(self, guild_id: int, case_id: int, user_id: int, text: str,
+                         dm_message_id: int | None) -> bool:
+        """False, если апелляция по этому кейсу уже есть."""
+        cur = await self.conn.execute(
+            "INSERT OR IGNORE INTO appeals (guild_id, case_id, user_id, text, dm_message_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (guild_id, case_id, user_id, text, dm_message_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def get_appeal(self, guild_id: int, case_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM appeals WHERE guild_id = ? AND case_id = ?", (guild_id, case_id)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def delete_appeal(self, guild_id: int, case_id: int) -> None:
+        await self.conn.execute(
+            "DELETE FROM appeals WHERE guild_id = ? AND case_id = ?", (guild_id, case_id)
+        )
+        await self.conn.commit()
+
+    async def decide_appeal(self, guild_id: int, case_id: int, status: str,
+                            decided_by: int, comment: str | None) -> bool:
+        """True, если апелляция ждала решения и решена именно этим вызовом."""
+        cur = await self.conn.execute(
+            "UPDATE appeals SET status = ?, decided_by = ?, comment = ? "
+            "WHERE guild_id = ? AND case_id = ? AND status = 'pending'",
+            (status, decided_by, comment, guild_id, case_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def reopen_appeal(self, guild_id: int, case_id: int) -> None:
+        await self.conn.execute(
+            "UPDATE appeals SET status = 'pending', decided_by = NULL, comment = NULL "
+            "WHERE guild_id = ? AND case_id = ?",
+            (guild_id, case_id),
+        )
+        await self.conn.commit()
+
+    async def has_newer_case(self, guild_id: int, user_id: int, action: str, case_id: int) -> bool:
+        async with self.conn.execute(
+            "SELECT 1 FROM mod_cases WHERE guild_id = ? AND user_id = ? AND action = ? AND id > ?",
+            (guild_id, user_id, action, case_id),
+        ) as cur:
+            return await cur.fetchone() is not None
 
     async def close(self) -> None:
         if self.conn:
