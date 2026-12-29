@@ -1,12 +1,10 @@
-import asyncio
 import logging
-import os
 import sys
 
 import disnake
 from disnake.ext import commands
 
-from bot.core import config, devreload
+from bot.core import config
 from bot.core.database import Database
 from bot.ui.settings import SettingsRegistry
 from bot.ui.top import TopRegistry
@@ -32,13 +30,10 @@ class InsaneBot(commands.InteractionBot):
         self.db = Database(config.DB_PATH)
         self.settings = SettingsRegistry()  # страницы /settings: cog'и регистрируют их в __init__
         self.tops = TopRegistry()  # разделы /top: cog'и регистрируют их в __init__
-        self.restart_requested = False
         self.load_extensions("bot/cogs")
 
     async def start(self, *args, **kwargs):
         await self.db.connect()
-        if os.getenv("DEV_RELOAD"):  # ставит dev.py
-            self._watcher = asyncio.create_task(devreload.watch(self))
         await super().start(*args, **kwargs)
 
     async def close(self):
