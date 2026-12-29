@@ -9,7 +9,8 @@
 трекер время считает независимо.
 """
 import logging
-
+from dataclasses import replace
+from types import SimpleNamespace
 
 import disnake
 from disnake.ext import commands
@@ -30,6 +31,7 @@ class VoiceLog(commands.Cog):
     def __init__(self, bot: commands.InteractionBot):
         self.bot = bot
         self._ignore_cache: dict[int, set[int]] = {}
+        self._before_trigger: dict[tuple[int, int], tuple] = {}
         bot.settings.register(
             ToggleListPage(
                 key="voice_ignore",
@@ -81,10 +83,41 @@ class VoiceLog(commands.Cog):
         ignored = await self._ignored(guild_id)
         return channel.id in ignored or getattr(channel, "category_id", None) in ignored
 
+    # ---------- голосовые комнаты ----------
+
+    def _through_trigger(self, change: VoiceChange) -> VoiceChange | None:
+        """Прячет канал «Создать комнату»: в логе остаётся переход сразу в комнату."""
+        guild_id = change.member.guild.id
+        trigger = getattr(self.bot, "room_triggers", {}).get(guild_id)
+        if trigger is None:
+            return change
+        key = (guild_id, change.member.id)
+        if change.after is not None and change.after.id == trigger:
+            self._before_trigger[key] = (change.before, change.spent, change.exact)
+            return None
+        if change.before is None or change.before.id != trigger:
+            return change
+        source, spent, exact = self._before_trigger.pop(key, (None, None, False))
+        if source is None:
+            return None if change.after is None else replace(change, kind="join", before=None)
+        if source == change.after:
+            return None
+        kind = "leave" if change.after is None else "move"
+        return replace(change, kind=kind, before=source, spent=spent, exact=exact)
+
+    def _shown(self, channel):
+        """Комнату пишем названием: после удаления канала упоминание не откроется."""
+        if channel is None or channel.id not in getattr(self.bot, "room_ids", ()):
+            return channel
+        return SimpleNamespace(id=channel.id, mention=f"**{embeds.clean(channel.name, 100)}**")
+
     # ---------- логи ----------
 
     @commands.Cog.listener()
     async def on_voice_session_change(self, change: VoiceChange):
+        change = self._through_trigger(change)
+        if change is None:
+            return
         guild = change.member.guild
         before_ignored = await self._is_ignored(guild.id, change.before)
         after_ignored = await self._is_ignored(guild.id, change.after)
@@ -96,12 +129,13 @@ class VoiceLog(commands.Cog):
             return
         # длительность показываем, только если известно реальное время входа
         spent = change.spent if change.exact else None
+        before, after = self._shown(change.before), self._shown(change.after)
         if change.kind == "join":
-            embed = embeds.voice_join(change.member, change.after)
+            embed = embeds.voice_join(change.member, after)
         elif change.kind == "leave":
-            embed = embeds.voice_leave(change.member, change.before, spent)
+            embed = embeds.voice_leave(change.member, before, spent)
         else:
-            embed = embeds.voice_move(change.member, change.before, change.after, spent)
+            embed = embeds.voice_move(change.member, before, after, spent)
         self._send(guild, embed, event="voice.session")
 
     @commands.Cog.listener()
@@ -128,7 +162,7 @@ class VoiceLog(commands.Cog):
         moderator_id = entry.user.id if entry is not None and entry.user is not None else None
         self._send(
             member.guild,
-            embeds.voice_restrict(member, attr, enabled, after.channel, moderator_id=moderator_id),
+            embeds.voice_restrict(member, attr, enabled, self._shown(after.channel), moderator_id=moderator_id),
             event="voice.restrict",
         )
 

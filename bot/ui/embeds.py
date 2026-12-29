@@ -1160,3 +1160,29 @@ def appeal_log(case_id: int, user_id: int, admin_id: int, accepted: bool) -> dis
     lines = [f"**Кто** {ARROW} <@{user_id}>", f"**Решил** {ARROW} <@{admin_id}>"]
     title = f"⚖️ Апелляция по кейсу #{case_id} {'принята' if accepted else 'отклонена'}"
     return _event("join" if accepted else "leave", title, lines)
+
+# ---------- голосовые комнаты ----------
+def room_panel(owner_id: int, locked: bool, limit: int, lists: dict) -> disnake.Embed:
+    """Панель в чате комнаты. lists: {'allow' | 'block' | 'mute': {user_id}}."""
+    state = (
+        "🔒 **Закрыта** · заходят только из списка «Пускать»"
+        if locked
+        else "🔓 **Открыта** · заходят все, кроме списка «Не пускать»"
+    )
+    lines = [f"Хозяин: <@{owner_id}>", "", state, f"👥 Лимит: **{limit or 'без лимита'}**"]
+    for kind, label in (("allow", "✅ Пускать"), ("block", "⛔ Не пускать"), ("mute", "🔇 Не говорят")):
+        ids = sorted(lists.get(kind, ()))
+        if ids:
+            lines.append(f"{label}: " + " ".join(f"<@{i}>" for i in ids))
+    lines += ["", "-# Настраивает только хозяин. Пустая комната удаляется."]
+    return _embed("info", title=f"{ICONS['voice']} Твоя комната", description=_fit("\n".join(lines)), footer=None)
+
+
+def voice_room_renamed(member, old: str, new: str) -> disnake.Embed:
+    lines = [
+        f"**Кем** {ARROW} {member.mention}",
+        f"**Было** {ARROW} {clean(old, 100)}",
+        f"**Стало** {ARROW} {clean(new, 100)}",
+        f"-# ID {member.id}",
+    ]
+    return _event("change", f"{ICONS['voice']} Комната переименована", lines, member)

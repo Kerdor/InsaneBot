@@ -216,6 +216,35 @@ class Database:
             )
             """
         )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_room_config (
+                guild_id INTEGER PRIMARY KEY,
+                trigger_id INTEGER
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_rooms (
+                channel_id INTEGER PRIMARY KEY,
+                guild_id INTEGER NOT NULL,
+                owner_id INTEGER NOT NULL,
+                locked INTEGER NOT NULL DEFAULT 1,
+                message_id INTEGER
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_room_members (
+                channel_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                PRIMARY KEY (channel_id, user_id, kind)
+            )
+            """
+        )
         await self.conn.commit()
 
     async def add_case(
@@ -801,3 +830,93 @@ class Database:
     async def close(self) -> None:
         if self.conn:
             await self.conn.close()
+
+        # ---------- голосовые комнаты ----------
+
+    async def set_room_trigger(self, guild_id: int, channel_id: int | None) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO voice_room_config (guild_id, trigger_id) VALUES (?, ?)
+            ON CONFLICT (guild_id) DO UPDATE SET trigger_id = excluded.trigger_id
+            """,
+            (guild_id, channel_id),
+        )
+        await self.conn.commit()
+
+    async def get_room_trigger(self, guild_id: int) -> int | None:
+        async with self.conn.execute(
+            "SELECT trigger_id FROM voice_room_config WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return row["trigger_id"] if row else None
+
+    async def add_voice_room(self, channel_id: int, guild_id: int, owner_id: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO voice_rooms (channel_id, guild_id, owner_id) VALUES (?, ?, ?)",
+            (channel_id, guild_id, owner_id),
+        )
+        await self.conn.commit()
+
+    async def get_voice_room(self, channel_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM voice_rooms WHERE channel_id = ?", (channel_id,)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def get_voice_rooms(self):
+        async with self.conn.execute("SELECT * FROM voice_rooms") as cur:
+            return await cur.fetchall()
+
+    async def get_room_by_owner(self, guild_id: int, owner_id: int):
+        async with self.conn.execute(
+            "SELECT * FROM voice_rooms WHERE guild_id = ? AND owner_id = ?", (guild_id, owner_id)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def set_room_locked(self, channel_id: int, locked: bool) -> None:
+        await self.conn.execute(
+            "UPDATE voice_rooms SET locked = ? WHERE channel_id = ?", (int(locked), channel_id)
+        )
+        await self.conn.commit()
+
+    async def set_room_owner(self, channel_id: int, owner_id: int) -> None:
+        await self.conn.execute(
+            "UPDATE voice_rooms SET owner_id = ? WHERE channel_id = ?", (owner_id, channel_id)
+        )
+        await self.conn.commit()
+
+    async def set_room_message(self, channel_id: int, message_id: int) -> None:
+        await self.conn.execute(
+            "UPDATE voice_rooms SET message_id = ? WHERE channel_id = ?", (message_id, channel_id)
+        )
+        await self.conn.commit()
+
+    async def delete_voice_room(self, channel_id: int) -> None:
+        await self.conn.execute("DELETE FROM voice_room_members WHERE channel_id = ?", (channel_id,))
+        await self.conn.execute("DELETE FROM voice_rooms WHERE channel_id = ?", (channel_id,))
+        await self.conn.commit()
+
+    async def add_room_member(self, channel_id: int, user_id: int, kind: str) -> None:
+        """kind: allow (пускать), block (не пускать), mute (не может говорить)."""
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO voice_room_members (channel_id, user_id, kind) VALUES (?, ?, ?)",
+            (channel_id, user_id, kind),
+        )
+        await self.conn.commit()
+
+    async def remove_room_member(self, channel_id: int, user_id: int, kind: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM voice_room_members WHERE channel_id = ? AND user_id = ? AND kind = ?",
+            (channel_id, user_id, kind),
+        )
+        await self.conn.commit()
+
+    async def get_room_lists(self, channel_id: int) -> dict[str, set[int]]:
+        async with self.conn.execute(
+            "SELECT user_id, kind FROM voice_room_members WHERE channel_id = ?", (channel_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        lists: dict[str, set[int]] = {}
+        for row in rows:
+            lists.setdefault(row["kind"], set()).add(row["user_id"])
+        return lists
