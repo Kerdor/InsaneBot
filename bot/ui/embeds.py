@@ -1186,3 +1186,20 @@ def voice_room_renamed(member, old: str, new: str) -> disnake.Embed:
         f"-# ID {member.id}",
     ]
     return _event("change", f"{ICONS['voice']} Комната переименована", lines, member)
+
+def room_presets(presets: list[dict], selected, limit: int, note: str = "") -> disnake.Embed:
+    """Список наборов настроек комнаты (видит только хозяин)."""
+    lines = []
+    for p in presets:
+        mark = "⭐" if p["is_main"] else "•"
+        name = f"**{clean(p['name'], 30)}**"
+        lines.append(f"{'▸ ' if p['id'] == selected else ''}{mark} {name} · «{clean(p['room_name'], 100)}»")
+        state = "открыта" if p["is_open"] else "закрыта"
+        cap = f"лимит {p['user_limit']}" if p["user_limit"] else "без лимита"
+        lines.append(f"-# {state} · {cap} · людей в списках: {sum(map(len, p['lists'].values()))}")
+    if not presets:
+        lines.append("*Пока пусто. Настрой комнату и нажми «Сохранить текущие».*")
+    lines += ["", f"-# ⭐ основной применяется при создании комнаты. Всего до {limit}."]
+    if note:
+        lines += ["", note]
+    return _embed("info", title="💾 Наборы настроек", description=_fit("\n".join(lines)), footer=None)

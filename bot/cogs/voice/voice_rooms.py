@@ -15,7 +15,7 @@ from disnake import ui
 from disnake.ext import commands
 
 from bot.ui import embeds
-from bot.ui.rooms import PickView, RoomModal, RoomView
+from bot.ui.rooms import PickView, PresetView, RoomModal, RoomView
 from bot.ui.settings import NAV_ROW, SELECT_ROW, HandlerButton, HandlerChannelSelect, Page
 
 log = logging.getLogger("insanebot.rooms")
@@ -23,6 +23,7 @@ log = logging.getLogger("insanebot.rooms")
 CREATE_COOLDOWN = 10      # секунд между созданиями комнат одним человеком
 RENAME_WAIT = 4           # сколько ждём Discord при смене названия
 MAX_LIST = 25             # людей в одном списке комнаты
+MAX_PRESETS = 5           # сохранённых наборов у одного человека
 VOICE_STATUS = 1 << 48    # право «задавать статус голосового канала», disnake 2.12 его не знает
 
 # права, с которыми человека нельзя выгнать, заблокировать или замутить в комнате
@@ -251,11 +252,19 @@ class VoiceRooms(commands.Cog):
                     if not self._still_in(member, trigger):
                         return
 
+                # основной набор хозяина; без него комната закрытая и пустая
+                presets = await self.bot.db.get_presets(guild.id, member.id)
+                main = next((p for p in presets if p["is_main"]), None)
+                name = main["room_name"] if main else f"Комната {member.display_name}"[:100]
+                locked = not (main and main["is_open"])
+                limit = main["user_limit"] if main else 0
+                lists = main["lists"] if main else {}
                 channel = await guild.create_voice_channel(
-                    f"Комната {member.display_name}"[:100],
+                    name,
                     category=trigger.category,
-                    # закрыта с момента создания: щели, в которую можно зайти, нет
-                    overwrites=build_overwrites(guild, trigger.category, member, True, {}),
+                    user_limit=limit,
+                    # права стоят с момента создания: щели, в которую можно зайти, нет
+                    overwrites=build_overwrites(guild, trigger.category, member, locked, lists),
                     reason=f"Голосовая комната для {member.id}",
                 )
                 self._created_at[member.id] = time.monotonic()
@@ -263,6 +272,8 @@ class VoiceRooms(commands.Cog):
                 try:
                     self.bot.room_ids.add(channel.id)
                     await self.bot.db.add_voice_room(channel.id, guild.id, member.id)
+                    await self.bot.db.set_room_locked(channel.id, locked)
+                    await self.bot.db.replace_room_lists(channel.id, lists)
                     try:
                         await member.move_to(channel)
                     except disnake.HTTPException:  # успел выйти
@@ -274,8 +285,8 @@ class VoiceRooms(commands.Cog):
                 await self._grant_status(channel, member.id)
                 message = await channel.send(
                     content=member.mention,
-                    embed=embeds.room_panel(member.id, True, 0, {}),
-                    view=RoomView(self, True),
+                    embed=embeds.room_panel(member.id, locked, limit, lists),
+                    view=RoomView(self, locked),
                 )
                 await self.bot.db.set_room_message(channel.id, message.id)
             except disnake.NotFound:
@@ -312,19 +323,21 @@ class VoiceRooms(commands.Cog):
 
     # ---------- применение настроек ----------
 
-    async def _apply(self, channel, room) -> None:
-        """Права комнаты по данным из БД + обновление панели."""
+    async def _apply(self, channel, room, limit: int | None = None) -> None:
+        """Права комнаты (и лимит, если передан) по данным из БД + обновление панели."""
         owner = channel.guild.get_member(room["owner_id"])
         lists = await self.bot.db.get_room_lists(channel.id)
         if owner is not None:
+            changes = {} if limit is None else {"user_limit": limit}
             await channel.edit(
                 overwrites=build_overwrites(
                     channel.guild, channel.category, owner, bool(room["locked"]), lists
                 ),
                 reason=f"Настройка комнаты хозяином {owner.id}",
+                **changes,
             )
             await self._grant_status(channel, owner.id)
-        await self._refresh_panel(channel, room, lists, channel.user_limit)
+        await self._refresh_panel(channel, room, lists, channel.user_limit if limit is None else limit)
 
     async def _refresh_panel(self, channel, room, lists, limit: int) -> None:
         if not room["message_id"]:
@@ -364,7 +377,10 @@ class VoiceRooms(commands.Cog):
             return
         if await self._room_of_owner(inter) is None:
             return
-        if action in ("name", "limit"):
+        if action == "presets":
+            embed, view = await self._preset_menu(inter.guild.id, inter.author.id)
+            await inter.response.send_message(embed=embed, view=view, ephemeral=True)
+        elif action in ("name", "limit"):
             await inter.response.send_modal(RoomModal(self, action, f"room:{action}:{inter.id}"))
         elif action in PICKS:
             view = await self._picker(inter.channel_id, inter.guild, action)
@@ -502,6 +518,101 @@ class VoiceRooms(commands.Cog):
             embed=embed, view=await self._picker(channel.id, inter.guild, action)
         )
 
+    # ---------- наборы настроек ----------
+
+    async def _preset_menu(self, guild_id: int, user_id: int, selected=None, note: str = ""):
+        presets = await self.bot.db.get_presets(guild_id, user_id)
+        embed = embeds.room_presets(presets, selected, MAX_PRESETS, note)
+        return embed, PresetView(self, presets, selected)
+
+    async def on_preset(self, inter: disnake.MessageInteraction, action: str, preset_id) -> None:
+        if await self._room_of_owner(inter) is None:
+            return
+        if action == "save":
+            await inter.response.send_modal(RoomModal(self, "preset", f"room:preset:{inter.id}"))
+            return
+        await inter.response.defer()
+        guild_id, user_id = inter.guild.id, inter.author.id
+        # набор ищем только среди своих
+        presets = await self.bot.db.get_presets(guild_id, user_id)
+        preset = next((p for p in presets if p["id"] == preset_id), None)
+        note = ""
+        if preset is None:
+            note, preset_id = "Такого набора уже нет.", None
+        elif action == "apply":
+            note = await self._apply_preset(inter, preset)
+        elif action == "main":
+            main = None if preset["is_main"] else preset_id
+            await self.bot.db.set_main_preset(guild_id, user_id, main)
+            note = (
+                "Теперь применяется при создании комнаты."
+                if main
+                else "Основного набора нет: новая комната будет закрытой."
+            )
+        elif action == "delete":
+            await self.bot.db.delete_preset(guild_id, user_id, preset_id)
+            note, preset_id = "Набор удалён.", None
+        embed, view = await self._preset_menu(guild_id, user_id, preset_id, note)
+        await inter.edit_original_message(embed=embed, view=view)
+
+    async def _apply_preset(self, inter, preset: dict) -> str:
+        channel = inter.channel
+        async with self._lock(channel.id):
+            room = await self._room_of_owner(inter)
+            if room is None:
+                return "Комната уже не твоя."
+            await self.bot.db.set_room_locked(channel.id, not preset["is_open"])
+            await self.bot.db.replace_room_lists(channel.id, preset["lists"])
+            room = await self.bot.db.get_voice_room(channel.id)
+            try:
+                await self._apply(channel, room, preset["user_limit"])
+                blocked = preset["lists"].get("block", set())
+                for member in list(channel.members):
+                    if member.id in blocked and not is_staff(member):
+                        await member.move_to(None)
+            except disnake.HTTPException:
+                return "Discord не дал применить набор."
+        note = "Набор применён."
+        if preset["lists"].get("mute"):
+            note += " Запрет говорить для тех, кто уже внутри, заработает после перезахода."
+        if channel.name != preset["room_name"]:
+            problem = await self._rename(channel, inter.author, preset["room_name"])
+            if problem:
+                note += " " + problem
+        return note
+
+    async def _rename(self, channel, author, name: str) -> str | None:
+        """Меняет название и пишет в лог. Возвращает текст ошибки или None."""
+        old = channel.name
+        try:
+            # на частые переименования Discord не отвечает ошибкой, а заставляет ждать
+            await asyncio.wait_for(channel.edit(name=name), RENAME_WAIT)
+        except asyncio.TimeoutError:
+            return "Название пока сменить нельзя, попробуй через несколько минут."
+        except disnake.HTTPException:
+            return "Discord не принял это название."
+        logs = getattr(self.bot, "logs", None)
+        if logs is not None:
+            logs.send(channel.guild, "voice", embeds.voice_room_renamed(author, old, name))
+        return None
+
+    async def _save_preset(self, inter, channel, room, name: str) -> None:
+        guild_id, user_id = inter.guild.id, inter.author.id
+        if not name:
+            await self._reply(inter, "Название не может быть пустым.", ok=False)
+            return
+        presets = await self.bot.db.get_presets(guild_id, user_id)
+        if len(presets) >= MAX_PRESETS and all(p["name"] != name for p in presets):
+            await self._reply(inter, f"Наборов уже {MAX_PRESETS}, сначала удали лишний.", ok=False)
+            return
+        await self.bot.db.save_preset(
+            guild_id, user_id, name, channel.name, channel.user_limit,
+            not room["locked"], await self.bot.db.get_room_lists(channel.id),
+        )
+        saved = next(p for p in await self.bot.db.get_presets(guild_id, user_id) if p["name"] == name)
+        embed, view = await self._preset_menu(guild_id, user_id, saved["id"], "Набор сохранён.")
+        await inter.followup.send(embed=embed, view=view, ephemeral=True)
+
     async def on_modal(self, inter: disnake.ModalInteraction, action: str, value: str) -> None:
         room = await self._room_of_owner(inter)
         if room is None:
@@ -509,6 +620,9 @@ class VoiceRooms(commands.Cog):
         await inter.response.defer(ephemeral=True)
         channel = inter.channel
         value = value.strip()
+        if action == "preset":
+            await self._save_preset(inter, channel, room, value)
+            return
         try:
             if action == "limit":
                 if not value.isdecimal():
@@ -524,19 +638,11 @@ class VoiceRooms(commands.Cog):
             if not value:
                 await self._reply(inter, "Название не может быть пустым.", ok=False)
                 return
-            old = channel.name
-            # на частые переименования Discord не отвечает ошибкой, а заставляет ждать
-            await asyncio.wait_for(channel.edit(name=value), RENAME_WAIT)
-        except asyncio.TimeoutError:
-            await self._reply(inter, "Название пока сменить нельзя, попробуй через несколько минут.", ok=False)
-            return
         except disnake.HTTPException:
             await self._reply(inter, "Discord не принял это значение.", ok=False)
             return
-        logs = getattr(self.bot, "logs", None)
-        if logs is not None:
-            logs.send(inter.guild, "voice", embeds.voice_room_renamed(inter.author, old, value))
-        await self._reply(inter, "Название изменено.")
+        problem = await self._rename(channel, inter.author, value)
+        await self._reply(inter, problem or "Название изменено.", ok=problem is None)
 
 
 def setup(bot: commands.InteractionBot):

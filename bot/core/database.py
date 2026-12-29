@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import aiosqlite
@@ -242,6 +243,22 @@ class Database:
                 user_id INTEGER NOT NULL,
                 kind TEXT NOT NULL,
                 PRIMARY KEY (channel_id, user_id, kind)
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                room_name TEXT NOT NULL,
+                user_limit INTEGER NOT NULL,
+                is_open INTEGER NOT NULL,
+                lists TEXT NOT NULL,
+                is_main INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (guild_id, user_id, name)
             )
             """
         )
@@ -920,3 +937,54 @@ class Database:
         for row in rows:
             lists.setdefault(row["kind"], set()).add(row["user_id"])
         return lists
+
+        # ---------- наборы настроек комнат ----------
+
+    async def save_preset(self, guild_id: int, user_id: int, name: str, room_name: str,
+                          user_limit: int, is_open: bool, lists: dict) -> None:
+        """Набор с тем же названием перезаписывается."""
+        packed = json.dumps({kind: sorted(ids) for kind, ids in lists.items()})
+        await self.conn.execute(
+            """
+            INSERT INTO voice_presets (guild_id, user_id, name, room_name, user_limit, is_open, lists)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (guild_id, user_id, name) DO UPDATE SET
+                room_name = excluded.room_name, user_limit = excluded.user_limit,
+                is_open = excluded.is_open, lists = excluded.lists
+            """,
+            (guild_id, user_id, name, room_name, user_limit, int(is_open), packed),
+        )
+        await self.conn.commit()
+
+    async def get_presets(self, guild_id: int, user_id: int) -> list[dict]:
+        async with self.conn.execute(
+            "SELECT * FROM voice_presets WHERE guild_id = ? AND user_id = ? ORDER BY id",
+            (guild_id, user_id),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            {**dict(row), "lists": {k: set(v) for k, v in json.loads(row["lists"]).items()}}
+            for row in rows
+        ]
+
+    async def set_main_preset(self, guild_id: int, user_id: int, preset_id: int | None) -> None:
+        await self.conn.execute(
+            "UPDATE voice_presets SET is_main = (id IS ?) WHERE guild_id = ? AND user_id = ?",
+            (preset_id, guild_id, user_id),
+        )
+        await self.conn.commit()
+
+    async def delete_preset(self, guild_id: int, user_id: int, preset_id: int) -> None:
+        await self.conn.execute(
+            "DELETE FROM voice_presets WHERE id = ? AND guild_id = ? AND user_id = ?",
+            (preset_id, guild_id, user_id),
+        )
+        await self.conn.commit()
+
+    async def replace_room_lists(self, channel_id: int, lists: dict) -> None:
+        await self.conn.execute("DELETE FROM voice_room_members WHERE channel_id = ?", (channel_id,))
+        await self.conn.executemany(
+            "INSERT INTO voice_room_members (channel_id, user_id, kind) VALUES (?, ?, ?)",
+            [(channel_id, user_id, kind) for kind, ids in lists.items() for user_id in ids],
+        )
+        await self.conn.commit()

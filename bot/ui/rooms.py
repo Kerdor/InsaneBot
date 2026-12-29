@@ -43,6 +43,7 @@ class RoomView(ui.View):
             ("block", "Не пускать", "⛔", grey, 1),
             ("kick", "Выгнать", "👢", grey, 1),
             ("mute", "Запретить говорить", "🔇", grey, 1),
+            ("presets", "Наборы", "💾", grey, 2),
         ]
         for action, label, emoji, style, row in buttons:
             self.add_item(
@@ -98,7 +99,7 @@ class PickView(ui.View):
 
 
 class RoomModal(ui.Modal):
-    """Окошко с одним полем: название или лимит."""
+    """Окошко с одним полем: название комнаты, лимит или название набора."""
 
     def __init__(self, cog, action: str, custom_id: str):
         self.cog = cog
@@ -106,6 +107,11 @@ class RoomModal(ui.Modal):
         if action == "name":
             title, field = "Название комнаты", ui.TextInput(
                 label="Новое название", custom_id="value", min_length=1, max_length=100
+            )
+        elif action == "preset":
+            title, field = "Сохранить набор", ui.TextInput(
+                label="Название набора (то же имя перезапишет)",
+                custom_id="value", min_length=1, max_length=30,
             )
         else:
             title, field = "Лимит участников", ui.TextInput(
@@ -117,4 +123,55 @@ class RoomModal(ui.Modal):
         await self.cog.on_modal(inter, self.action, inter.text_values["value"])
 
     async def on_error(self, error, inter):
+        await report(self.cog, error, inter)
+
+class PresetView(ui.View):
+    """Наборы настроек (видит только хозяин): выбрать из меню, потом нажать кнопку."""
+
+    def __init__(self, cog, presets: list[dict], selected: int | None = None):
+        super().__init__(timeout=180)
+        self.cog = cog
+        current = next((p for p in presets if p["id"] == selected), None)
+        if presets:
+            options = [
+                disnake.SelectOption(
+                    label=p["name"],
+                    value=str(p["id"]),
+                    emoji="⭐" if p["is_main"] else "💾",
+                    default=p["id"] == selected,
+                )
+                for p in presets
+            ]
+            menu = ui.StringSelect(placeholder="Выбери набор", options=options, row=0)
+
+            async def on_select(inter: disnake.MessageInteraction):
+                await cog.on_preset(inter, "show", int(menu.values[0]))
+
+            menu.callback = on_select
+            self.add_item(menu)
+
+        main_label = "Убрать основной" if current and current["is_main"] else "Сделать основным"
+        for action, label, style, row in (
+            ("apply", "Применить", disnake.ButtonStyle.primary, 1),
+            ("main", main_label, disnake.ButtonStyle.secondary, 1),
+            ("delete", "Удалить", disnake.ButtonStyle.danger, 1),
+            ("save", "Сохранить текущие", disnake.ButtonStyle.success, 2),
+        ):
+            self.add_item(
+                HandlerButton(
+                    self._handler(action, selected),
+                    label=label,
+                    style=style,
+                    row=row,
+                    disabled=action != "save" and current is None,
+                )
+            )
+
+    def _handler(self, action: str, selected: int | None):
+        async def handler(inter: disnake.MessageInteraction):
+            await self.cog.on_preset(inter, action, selected)
+
+        return handler
+
+    async def on_error(self, error, item, inter):
         await report(self.cog, error, inter)
