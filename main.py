@@ -1,5 +1,10 @@
-from bot.core import config
+import sys
+
+from bot.core import config, devreload
 from bot.core.client import InsaneBot
 
 if __name__ == "__main__":
-    InsaneBot().run(config.TOKEN)
+    bot = InsaneBot()
+    bot.run(config.TOKEN)
+    if bot.restart_requested:
+        sys.exit(devreload.RESTART_CODE)
