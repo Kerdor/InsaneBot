@@ -35,6 +35,14 @@ CATEGORIES = {
     "tickets": ("Тикеты", "🎫"),
 }
 
+# строка под названием категории на главном экране
+CATEGORY_HINTS = {
+    "logs": "что писать и что пропускать",
+    "moderation": "апелляции",
+    "voice": "рейтинг и витрина",
+    "tickets": "канал и поддержка",
+}
+
 
 # ---------- элементы с готовым обработчиком ----------
 class HandlerSelect(ui.StringSelect):
@@ -157,12 +165,12 @@ class Panel(ui.View):
             return embeds.settings_panel(title, lines, icon=icon, note=note)
         # главная
         cats = registry.categories()
-        lines = []
+        lines = ["-# Выбери раздел в меню ниже", ""]
         options = []
         for key, title, icon in cats:
             names = ", ".join(p.title for p in registry.pages(key))
-            lines.append(f"**{icon} {title}**")
-            lines.append(f"-# {names}")
+            hint = CATEGORY_HINTS.get(key)
+            lines.append(f"{icon} **{title}**" + (f" · {hint}" if hint else ""))
             options.append(
                 disnake.SelectOption(label=title, value=key, emoji=icon, description=names[:100])
             )

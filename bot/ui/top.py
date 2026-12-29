@@ -94,7 +94,9 @@ class TopView(ui.View):
                 break
 
         self.clear_items()
-        for b in self.bot.tops.boards():
+        boards = self.bot.tops.boards()
+        # с одним разделом переключать нечего
+        for b in boards if len(boards) > 1 else []:
             self.add_item(
                 HandlerButton(
                     self._pick(board=b.key),

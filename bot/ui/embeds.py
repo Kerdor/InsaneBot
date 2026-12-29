@@ -15,7 +15,7 @@ import disnake
 from bot.utils import perms
 
 # ---------- стиль ----------
-FOOTER = "InsaneBot"
+FOOTER = None  # подпись внизу эмбедов; строка вернёт её везде
 ARROW = "▸"  # если на телефоне съезжает, заменить на "·" или "—"
 
 PALETTE = {
@@ -321,7 +321,7 @@ def history_page(user, uid: int, rows, page: int, pages: int, total: int, stats:
     if stats.get("active_warns"):
         head.append(f"активных варнов: {stats['active_warns']}")
     body = "\n\n".join(_entry(r) for r in rows)
-    footer = f"{FOOTER} · Страница {page}/{pages}" if pages > 1 else FOOTER
+    footer = f"Страница {page}/{pages}" if pages > 1 else None
     embed = _embed(
         "info",
         title="История наказаний",
@@ -1024,55 +1024,59 @@ def _minutes(total: int) -> str:
 
 def profile_card(member, *, voice: dict) -> disnake.Embed:
     """/profile: voice = {'today', 'week', 'month', 'total'} в минутах."""
-    lines = [
-        f"**Участник** {ARROW} {member.mention}",
+    lines = [f"### {member.mention}"]
+    if member.joined_at:
+        lines.append(f"-# на сервере с {ts(member.joined_at, 'D')}")
+    lines += [
         "",
-        f"**{ICONS['voice']} Голос**",
-        f"Сегодня {ARROW} {_minutes(voice['today'])}",
-        f"7 дней {ARROW} {_minutes(voice['week'])}",
-        f"30 дней {ARROW} {_minutes(voice['month'])}",
-        f"Всего {ARROW} {_minutes(voice['total'])}",
-        "-# Засчитанное время: не считаются AFK, игнорируемые каналы, одиночество и деафен.",
-        f"-# ID {member.id}",
+        f"-# {ICONS['voice']} В голосе всего",
+        f"### {_minutes(voice['total'])}",
+        "```",
     ]
-    embed = _embed("info", title=f"{ICONS['profile']} Профиль", description=_fit("\n".join(lines)))
+    for label, key in (("Сегодня", "today"), ("7 дней", "week"), ("30 дней", "month")):
+        lines.append(f"{label:<10}{_minutes(voice[key])}")
+    lines.append("```")
+    embed = _embed("info", description=_fit("\n".join(lines)))
     embed.set_thumbnail(url=member.display_avatar.url)
     return embed
 
 
 
 # ---------- топ ----------
+_MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+
+
+def _rank_lines(rows) -> list[str]:
+    if not rows:
+        return ["*За этот период пока никого.*"]
+    return [
+        f"{_MEDALS.get(place, f'**{place}.**')} <@{uid}> — **{value}**"
+        for place, uid, value in rows
+    ]
+
+
 def top_board(title: str, icon: str, period: str, rows, me=None) -> disnake.Embed:
     """/top: rows = [(место, user_id, значение_текстом)], me = (место, значение_текстом) или None."""
-    lines = [f"**Период** {ARROW} {period}", ""]
-    if rows:
-        lines += [f"**{place}.** <@{uid}> {ARROW} {value}" for place, uid, value in rows]
-    else:
-        lines.append("*За этот период пока никого.*")
-    lines.append("")
+    lines = [f"-# за {period.lower()}", "", *_rank_lines(rows), ""]
     if me is not None:
-        lines.append(f"**Твоё место** {ARROW} {me[0]} · {me[1]}")
+        lines.append(f"-# Ты на {me[0]} месте · {me[1]}")
     else:
         lines.append("-# Тебя нет в рейтинге за этот период.")
-    lines.append("-# Ушедшие с сервера скрыты, при возвращении появятся снова.")
-    return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))
+    return _embed("info", title=f"{icon} Топ · {title}", description=_fit("\n".join(lines)))
 
 
 
 # ---------- витрина рейтинга ----------
 def top_panel(title: str, icon: str, period: str, rows, updated) -> disnake.Embed:
     """Публичная витрина в канале: rows = [(место, user_id, значение_текстом)]."""
-    lines = [f"**Период** {ARROW} {period}", ""]
-    if rows:
-        lines += [f"**{place}.** <@{uid}> {ARROW} {value}" for place, uid, value in rows]
-    else:
-        lines.append("*За этот период пока никого.*")
-    lines += [
+    lines = [
+        f"-# за {period.lower()}",
         "",
-        f"-# Обновлено {ts(updated, 'R')}, дальше раз в час.",
-        "-# Кнопки ниже: топ за другой период и твоё место (увидишь только ты).",
+        *_rank_lines(rows),
+        "",
+        f"-# Обновлено {ts(updated, 'R')}",
     ]
-    return _embed("info", title=f"{icon} Топ: {title}", description=_fit("\n".join(lines)))
+    return _embed("info", title=f"{icon} Топ · {title}", description=_fit("\n".join(lines)))
 
 
 # ---------- тикеты ----------
