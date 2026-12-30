@@ -262,6 +262,13 @@ class Database:
             )
             """
         )
+        for table, column in (("voice_rooms", "hidden"), ("voice_presets", "is_hidden")):
+            async with self.conn.execute(f"PRAGMA table_info({table})") as cur:
+                columns = {row["name"] for row in await cur.fetchall()}
+            if column not in columns:  # имена заданы прямо здесь, не от пользователя
+                await self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                )
         await self.conn.commit()
 
     async def add_case(
@@ -896,6 +903,12 @@ class Database:
         )
         await self.conn.commit()
 
+    async def set_room_hidden(self, channel_id: int, hidden: bool) -> None:
+        await self.conn.execute(
+            "UPDATE voice_rooms SET hidden = ? WHERE channel_id = ?", (int(hidden), channel_id)
+        )
+        await self.conn.commit()
+
     async def set_room_owner(self, channel_id: int, owner_id: int) -> None:
         await self.conn.execute(
             "UPDATE voice_rooms SET owner_id = ? WHERE channel_id = ?", (owner_id, channel_id)
@@ -941,18 +954,20 @@ class Database:
         # ---------- наборы настроек комнат ----------
 
     async def save_preset(self, guild_id: int, user_id: int, name: str, room_name: str,
-                          user_limit: int, is_open: bool, lists: dict) -> None:
+                          user_limit: int, is_open: bool, lists: dict, is_hidden: bool) -> None:
         """Набор с тем же названием перезаписывается."""
         packed = json.dumps({kind: sorted(ids) for kind, ids in lists.items()})
         await self.conn.execute(
             """
-            INSERT INTO voice_presets (guild_id, user_id, name, room_name, user_limit, is_open, lists)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO voice_presets
+                (guild_id, user_id, name, room_name, user_limit, is_open, lists, is_hidden)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (guild_id, user_id, name) DO UPDATE SET
                 room_name = excluded.room_name, user_limit = excluded.user_limit,
-                is_open = excluded.is_open, lists = excluded.lists
+                is_open = excluded.is_open, lists = excluded.lists,
+                is_hidden = excluded.is_hidden
             """,
-            (guild_id, user_id, name, room_name, user_limit, int(is_open), packed),
+            (guild_id, user_id, name, room_name, user_limit, int(is_open), packed, int(is_hidden)),
         )
         await self.conn.commit()
 

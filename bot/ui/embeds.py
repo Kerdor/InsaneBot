@@ -1161,23 +1161,6 @@ def appeal_log(case_id: int, user_id: int, admin_id: int, accepted: bool) -> dis
     title = f"⚖️ Апелляция по кейсу #{case_id} {'принята' if accepted else 'отклонена'}"
     return _event("join" if accepted else "leave", title, lines)
 
-# ---------- голосовые комнаты ----------
-def room_panel(owner_id: int, locked: bool, limit: int, lists: dict) -> disnake.Embed:
-    """Панель в чате комнаты. lists: {'allow' | 'block' | 'mute': {user_id}}."""
-    state = (
-        "🔒 **Закрыта** · заходят только из списка «Пускать»"
-        if locked
-        else "🔓 **Открыта** · заходят все, кроме списка «Не пускать»"
-    )
-    lines = [f"Хозяин: <@{owner_id}>", "", state, f"👥 Лимит: **{limit or 'без лимита'}**"]
-    for kind, label in (("allow", "✅ Пускать"), ("block", "⛔ Не пускать"), ("mute", "🔇 Не говорят")):
-        ids = sorted(lists.get(kind, ()))
-        if ids:
-            lines.append(f"{label}: " + " ".join(f"<@{i}>" for i in ids))
-    lines += ["", "-# Настраивает только хозяин. Пустая комната удаляется."]
-    return _embed("info", title=f"{ICONS['voice']} Твоя комната", description=_fit("\n".join(lines)), footer=None)
-
-
 def voice_room_renamed(member, old: str, new: str) -> disnake.Embed:
     lines = [
         f"**Кем** {ARROW} {member.mention}",
@@ -1195,6 +1178,8 @@ def room_presets(presets: list[dict], selected, limit: int, note: str = "") -> d
         name = f"**{clean(p['name'], 30)}**"
         lines.append(f"{'▸ ' if p['id'] == selected else ''}{mark} {name} · «{clean(p['room_name'], 100)}»")
         state = "открыта" if p["is_open"] else "закрыта"
+        if p["is_hidden"]:
+            state += " · скрыта"
         cap = f"лимит {p['user_limit']}" if p["user_limit"] else "без лимита"
         lines.append(f"-# {state} · {cap} · людей в списках: {sum(map(len, p['lists'].values()))}")
     if not presets:

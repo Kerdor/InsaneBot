@@ -1,5 +1,7 @@
 """Элементы управления голосовой комнатой: панель в чате комнаты, выбор людей, окошки ввода.
 
+Панель собрана на Components V2 (стиль в ui/layout.py). Нажатия её кнопок ловит
+cog по custom_id "room:...", поэтому они живут и после перезапуска.
 Здесь только кнопки и окошки. Вся логика и проверки прав в cogs/voice/voice_rooms.py.
 """
 import logging
@@ -7,7 +9,7 @@ import logging
 import disnake
 from disnake import ui
 
-from bot.ui import embeds
+from bot.ui import embeds, emojis, layout
 from bot.ui.settings import HandlerButton
 
 log = logging.getLogger("insanebot.rooms")
@@ -26,53 +28,76 @@ async def report(cog, error: Exception, inter) -> None:
         pass
 
 
-class RoomView(ui.View):
-    """Панель комнаты. Постоянная: кнопки живут после перезапуска бота."""
+def _button(action: str, icon: str, active: bool = False) -> ui.Button:
+    style = disnake.ButtonStyle.success if active else disnake.ButtonStyle.secondary
+    return ui.Button(emoji=emojis.get(icon), style=style, custom_id=f"room:{action}")
 
-    def __init__(self, cog, locked: bool = True):
-        super().__init__(timeout=None)
-        self.cog = cog
-        grey = disnake.ButtonStyle.secondary
-        buttons = [
-            ("lock", "Открыть" if locked else "Закрыть", "🔓" if locked else "🔒",
-             disnake.ButtonStyle.success if locked else grey, 0),
-            ("name", "Название", "✏️", grey, 0),
-            ("limit", "Лимит", "👥", grey, 0),
-            ("claim", "Забрать", "👑", grey, 0),
-            ("allow", "Пускать", "✅", grey, 1),
-            ("block", "Не пускать", "⛔", grey, 1),
-            ("kick", "Выгнать", "👢", grey, 1),
-            ("mute", "Запретить говорить", "🔇", grey, 1),
-            ("presets", "Наборы", "💾", grey, 2),
-        ]
-        for action, label, emoji, style, row in buttons:
-            self.add_item(
-                HandlerButton(
-                    self._handler(action),
-                    label=label,
-                    emoji=emoji,
-                    style=style,
-                    row=row,
-                    custom_id=f"room:{action}",
-                )
-            )
 
-    def _handler(self, action: str):
-        async def handler(inter: disnake.MessageInteraction):
-            await self.cog.on_button(inter, action)
+def room_panel(owner_id: int, locked: bool, hidden: bool, limit: int, lists: dict) -> list:
+    """Панель в чате комнаты. lists: {'allow' | 'block' | 'mute': {user_id}}.
 
-        return handler
+    Кнопки без подписей, чтобы были одного размера: что они делают, написано в тексте
+    в том же порядке. Добавляя кнопку, добавь её и в расшифровку.
+    """
+    e = emojis.get
+    if locked:
+        access = f"{e('lock')} **Закрыта** · заходят только из списка «Пускать»"
+    elif hidden:
+        access = f"{e('unlock')} **Открыта** · но зайти может только тот, кто её видит"
+    else:
+        access = f"{e('unlock')} **Открыта** · заходят все, кроме списка «Не пускать»"
+    visible = (
+        f"{e('hide')} **Скрыта** · видят «Пускать» и те, кто уже внутри"
+        if hidden
+        else f"{e('show')} **Видна** в списке каналов"
+    )
+    info = [
+        f"Хозяин: <@{owner_id}>", "", access, visible,
+        f"{e('limit')} Лимит: **{limit or 'без лимита'}**",
+    ]
+    for kind, label in (("allow", "Пускать"), ("block", "Не пускать"), ("mute", "Не говорят")):
+        ids = sorted(lists.get(kind, ()))
+        if ids:
+            info.append(f"{e(kind)} {label}: " + " ".join(f"<@{i}>" for i in ids))
 
-    async def on_error(self, error, item, inter):
-        await report(self.cog, error, inter)
+    # замок и скрытие показывают, что произойдёт по нажатию
+    lock_icon = "unlock" if locked else "lock"
+    hide_icon = "show" if hidden else "hide"
+    legend = [
+        f"{e(lock_icon)} {'открыть' if locked else 'закрыть'} · "
+        f"{e(hide_icon)} {'показать' if hidden else 'скрыть'} · "
+        f"{e('rename')} название · {e('limit')} лимит",
+        f"{e('allow')} пускать · {e('block')} не пускать · "
+        f"{e('kick')} выгнать · {e('mute')} запретить говорить",
+        f"{e('give')} передать · {e('claim')} забрать · {e('presets')} наборы",
+    ]
+
+    return [
+        layout.block(
+            layout.title("Твоя комната"),
+            layout.text(*info),
+            layout.line(),
+            layout.text(*legend),
+            ui.ActionRow(
+                _button("lock", lock_icon, locked),
+                _button("hide", hide_icon, hidden),
+                _button("name", "rename"),
+                _button("limit", "limit"),
+            ),
+            ui.ActionRow(*(_button(a, a) for a in ("allow", "block", "kick", "mute"))),
+            ui.ActionRow(*(_button(a, a) for a in ("give", "claim", "presets"))),
+            layout.text("-# Настраивает только хозяин. Пустая комната удаляется."),
+        )
+    ]
 
 
 class _Picker(ui.UserSelect):
-    """Меню списка: отмеченные в нём люди и есть список. Для «Выгнать» отметок нет."""
+    """Меню списка: отмеченные в нём люди и есть список. Для «Выгнать» и «Передать» отметок нет."""
 
     def __init__(self, cog, action: str, placeholder: str, selected):
-        if action == "kick":
-            super().__init__(placeholder=placeholder, min_values=1, max_values=10)
+        if action in ("kick", "give"):
+            most = 10 if action == "kick" else 1
+            super().__init__(placeholder=placeholder, min_values=1, max_values=most)
         else:
             # min_values=0: можно снять все отметки и очистить список
             super().__init__(
@@ -124,6 +149,7 @@ class RoomModal(ui.Modal):
 
     async def on_error(self, error, inter):
         await report(self.cog, error, inter)
+
 
 class PresetView(ui.View):
     """Наборы настроек (видит только хозяин): выбрать из меню, потом нажать кнопку."""

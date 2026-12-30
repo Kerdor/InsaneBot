@@ -15,7 +15,7 @@ from disnake import ui
 from disnake.ext import commands
 
 from bot.ui import embeds
-from bot.ui.rooms import PickView, PresetView, RoomModal, RoomView
+from bot.ui.rooms import PickView, PresetView, RoomModal, report, room_panel
 from bot.ui.settings import NAV_ROW, SELECT_ROW, HandlerButton, HandlerChannelSelect, Page
 
 log = logging.getLogger("insanebot.rooms")
@@ -44,6 +44,7 @@ PICKS = {
     "block": "Кого не пускать (сними отметку, чтобы убрать)",
     "mute": "Кто не может говорить",
     "kick": "Кого выгнать",
+    "give": "Кому передать комнату (он должен быть в ней)",
 }
 
 
@@ -58,8 +59,12 @@ def can_enter_category(member: disnake.Member, category) -> bool:
     return perms.view_channel and perms.connect
 
 
-def build_overwrites(guild, category, owner: disnake.Member, locked: bool, lists: dict) -> dict:
-    """Все права комнаты с нуля: права категории + замок + списки хозяина."""
+def build_overwrites(guild, category, owner: disnake.Member, locked: bool, lists: dict,
+                     hidden: bool = False, inside=()) -> dict:
+    """Все права комнаты с нуля: права категории + замок + скрытие + списки хозяина.
+
+    inside: кто сейчас в комнате. В скрытой им оставляем видимость, иначе пропадёт чат.
+    """
     result = {}
     for target, source in (category.overwrites if category else {}).items():
         result[target] = disnake.PermissionOverwrite(**{k: v for k, v in source if v is not None})
@@ -67,22 +72,30 @@ def build_overwrites(guild, category, owner: disnake.Member, locked: bool, lists
     def of(target) -> disnake.PermissionOverwrite:
         return result.setdefault(target, disnake.PermissionOverwrite())
 
-    if locked:
-        of(guild.default_role).connect = False
+    def deny(name: str) -> None:
+        """Запрет для всех, кроме ролей персонала."""
+        setattr(of(guild.default_role), name, False)
         # явное «можно» роли сильнее запрета для @everyone, поэтому убираем и его
         for target, overwrite in result.items():
-            if target == guild.default_role or not overwrite.connect:
+            if target == guild.default_role or not getattr(overwrite, name):
                 continue
             perms = getattr(target, "permissions", None)  # есть только у ролей
             if perms is not None and any(getattr(perms, p) for p in STAFF_PERMS):
                 continue
-            overwrite.connect = False
+            setattr(overwrite, name, False)
+
+    if locked:
+        deny("connect")
+    if hidden:
+        deny("view_channel")
 
     for user_id in lists.get("allow", ()):
         member = guild.get_member(user_id)
         # хозяин не может впустить того, кому категория недоступна
         if member is not None and can_enter_category(member, category):
             of(member).connect = True
+            if hidden:
+                of(member).view_channel = True
     for user_id in lists.get("block", ()):
         member = guild.get_member(user_id)
         if member is not None and not is_staff(member):
@@ -92,7 +105,14 @@ def build_overwrites(guild, category, owner: disnake.Member, locked: bool, lists
         if member is not None and not is_staff(member):
             of(member).speak = False
 
+    if hidden:
+        blocked = lists.get("block", ())
+        for member in inside:
+            if member.id not in blocked or is_staff(member):
+                of(member).view_channel = True
+
     of(owner).connect = True
+    of(owner).view_channel = True
     me = of(guild.me)
     for name in ("view_channel", "connect", "manage_channels", "move_members",
                  "send_messages", "embed_links"):
@@ -156,7 +176,6 @@ class VoiceRooms(commands.Cog):
         self._locks: dict[int, asyncio.Lock] = {}
         self._created_at: dict[int, float] = {}
         self._creating: set[int] = set()
-        self._view_added = False
         bot.settings.register(RoomsPage(self))
 
     def _lock(self, key: int) -> asyncio.Lock:
@@ -191,9 +210,6 @@ class VoiceRooms(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        if not self._view_added:
-            self.bot.add_view(RoomView(self))
-            self._view_added = True
         for guild in self.bot.guilds:
             trigger = await self.bot.db.get_room_trigger(guild.id)
             if trigger:
@@ -257,6 +273,7 @@ class VoiceRooms(commands.Cog):
                 main = next((p for p in presets if p["is_main"]), None)
                 name = main["room_name"] if main else f"Комната {member.display_name}"[:100]
                 locked = not (main and main["is_open"])
+                hidden = bool(main and main["is_hidden"])
                 limit = main["user_limit"] if main else 0
                 lists = main["lists"] if main else {}
                 channel = await guild.create_voice_channel(
@@ -264,7 +281,9 @@ class VoiceRooms(commands.Cog):
                     category=trigger.category,
                     user_limit=limit,
                     # права стоят с момента создания: щели, в которую можно зайти, нет
-                    overwrites=build_overwrites(guild, trigger.category, member, locked, lists),
+                    overwrites=build_overwrites(
+                        guild, trigger.category, member, locked, lists, hidden
+                    ),
                     reason=f"Голосовая комната для {member.id}",
                 )
                 self._created_at[member.id] = time.monotonic()
@@ -273,6 +292,7 @@ class VoiceRooms(commands.Cog):
                     self.bot.room_ids.add(channel.id)
                     await self.bot.db.add_voice_room(channel.id, guild.id, member.id)
                     await self.bot.db.set_room_locked(channel.id, locked)
+                    await self.bot.db.set_room_hidden(channel.id, hidden)
                     await self.bot.db.replace_room_lists(channel.id, lists)
                     try:
                         await member.move_to(channel)
@@ -284,9 +304,11 @@ class VoiceRooms(commands.Cog):
                     self._creating.discard(channel.id)
                 await self._grant_status(channel, member.id)
                 message = await channel.send(
-                    content=member.mention,
-                    embed=embeds.room_panel(member.id, locked, limit, lists),
-                    view=RoomView(self, locked),
+                    components=room_panel(member.id, locked, hidden, limit, lists),
+                    # пингуем только хозяина, чтобы он увидел пульт
+                    allowed_mentions=disnake.AllowedMentions(
+                        everyone=False, roles=False, users=[member]
+                    ),
                 )
                 await self.bot.db.set_room_message(channel.id, message.id)
             except disnake.NotFound:
@@ -314,8 +336,9 @@ class VoiceRooms(commands.Cog):
             channel.guild.me.guild_permissions.administrator
         ):
             return
-        # у хозяина своих запретов нет: хватает «подключаться» и статуса
-        allow = disnake.Permissions(connect=True).value | VOICE_STATUS
+        # запрос заменяет личные права хозяина целиком, поэтому перечисляем всё нужное:
+        # без view_channel он перестал бы видеть свою скрытую комнату
+        allow = disnake.Permissions(connect=True, view_channel=True).value | VOICE_STATUS
         try:
             await self.bot.http.edit_channel_permissions(channel.id, owner_id, allow, 0, 1)
         except disnake.HTTPException:
@@ -323,15 +346,19 @@ class VoiceRooms(commands.Cog):
 
     # ---------- применение настроек ----------
 
-    async def _apply(self, channel, room, limit: int | None = None) -> None:
-        """Права комнаты (и лимит, если передан) по данным из БД + обновление панели."""
+    async def _apply(self, channel, room, limit: int | None = None, leaving=()) -> None:
+        """Права комнаты (и лимит, если передан) по данным из БД + обновление панели.
+
+        leaving: кого сейчас выгоняют, им видимость скрытой комнаты не оставляем.
+        """
         owner = channel.guild.get_member(room["owner_id"])
         lists = await self.bot.db.get_room_lists(channel.id)
         if owner is not None:
             changes = {} if limit is None else {"user_limit": limit}
             await channel.edit(
                 overwrites=build_overwrites(
-                    channel.guild, channel.category, owner, bool(room["locked"]), lists
+                    channel.guild, channel.category, owner, bool(room["locked"]), lists,
+                    bool(room["hidden"]), [m for m in channel.members if m not in leaving],
                 ),
                 reason=f"Настройка комнаты хозяином {owner.id}",
                 **changes,
@@ -344,8 +371,12 @@ class VoiceRooms(commands.Cog):
             return
         try:
             await channel.get_partial_message(room["message_id"]).edit(
-                embed=embeds.room_panel(room["owner_id"], bool(room["locked"]), limit, lists),
-                view=RoomView(self, bool(room["locked"])),
+                content=None,  # у старой панели убираем пинг и эмбед, иначе Discord
+                embeds=[],     # не даст заменить её на новые компоненты
+                components=room_panel(
+                    room["owner_id"], bool(room["locked"]), bool(room["hidden"]), limit, lists
+                ),
+                allowed_mentions=disnake.AllowedMentions.none(),
             )
         except disnake.HTTPException:
             pass  # сообщение удалили
@@ -371,6 +402,17 @@ class VoiceRooms(commands.Cog):
         else:
             await inter.response.send_message(embed=embed, ephemeral=True)
 
+    @commands.Cog.listener()
+    async def on_button_click(self, inter: disnake.MessageInteraction):
+        # кнопки пульта; остальные кнопки бота сюда тоже прилетают, их пропускаем
+        custom_id = inter.component.custom_id or ""
+        if not custom_id.startswith("room:"):
+            return
+        try:
+            await self.on_button(inter, custom_id.removeprefix("room:"))
+        except Exception as error:
+            await report(self, error, inter)
+
     async def on_button(self, inter: disnake.MessageInteraction, action: str) -> None:
         if action == "claim":
             await self._claim(inter)
@@ -385,22 +427,65 @@ class VoiceRooms(commands.Cog):
         elif action in PICKS:
             view = await self._picker(inter.channel_id, inter.guild, action)
             await inter.response.send_message(view=view, ephemeral=True)
-        elif action == "lock":
-            await inter.response.defer(ephemeral=True)
-            async with self._lock(inter.channel_id):
-                room = await self._room_of_owner(inter)
-                if room is None:
-                    return
-                locked = not room["locked"]
-                await self.bot.db.set_room_locked(inter.channel_id, locked)
-                room = await self.bot.db.get_voice_room(inter.channel_id)
+        elif action in ("lock", "hide"):
+            await self._toggle(inter, action)
+
+    async def _toggle(self, inter: disnake.MessageInteraction, action: str) -> None:
+        """Замок и скрытие: переключить в БД, применить права, при отказе вернуть назад."""
+        if action == "lock":
+            column, save = "locked", self.bot.db.set_room_locked
+            texts = ("Комната открыта.", "Комната закрыта.")
+        else:
+            column, save = "hidden", self.bot.db.set_room_hidden
+            texts = ("Комната снова видна.", "Комната скрыта.")
+        await inter.response.defer(ephemeral=True)
+        async with self._lock(inter.channel_id):
+            room = await self._room_of_owner(inter)
+            if room is None:
+                return
+            value = not room[column]
+            await save(inter.channel_id, value)
+            try:
+                await self._apply(inter.channel, await self.bot.db.get_voice_room(inter.channel_id))
+            except disnake.HTTPException:
+                await save(inter.channel_id, not value)
+                await self._reply(inter, "Discord не дал изменить права комнаты.", ok=False)
+                return
+        await self._reply(inter, texts[value])
+
+    async def _change_owner(self, channel, user_id: int) -> None:
+        await self.bot.db.set_room_owner(channel.id, user_id)
+        for kind in ("block", "mute"):  # хозяин не может быть в запретах своей комнаты
+            await self.bot.db.remove_room_member(channel.id, user_id, kind)
+        await self._apply(channel, await self.bot.db.get_voice_room(channel.id))
+
+    async def _give(self, inter: disnake.MessageInteraction, user_ids: list[int]) -> None:
+        await inter.response.defer()
+        channel = inter.channel
+        async with self._lock(channel.id):
+            room = await self._room_of_owner(inter)
+            if room is None:
+                return
+            member = inter.guild.get_member(user_ids[0]) if user_ids else None
+            problem = None
+            if member is None or member.bot or member.id == inter.author.id:
+                problem = "Выбери другого человека: не себя и не бота."
+            elif member not in channel.members:
+                problem = "Передать можно только тому, кто сейчас в комнате."
+            elif await self.bot.db.get_room_by_owner(inter.guild.id, member.id):
+                problem = "У этого человека уже есть своя комната."
+            else:
                 try:
-                    await self._apply(inter.channel, room)
+                    await self._change_owner(channel, member.id)
                 except disnake.HTTPException:
-                    await self.bot.db.set_room_locked(inter.channel_id, not locked)
-                    await self._reply(inter, "Discord не дал изменить права комнаты.", ok=False)
-                    return
-            await self._reply(inter, "Комната закрыта." if locked else "Комната открыта.")
+                    await self.bot.db.set_room_owner(channel.id, inter.author.id)
+                    problem = "Discord не дал передать комнату."
+        if problem:  # меню оставляем: можно сразу выбрать другого
+            await self._reply(inter, problem, ok=False)
+            return
+        await inter.edit_original_message(
+            embed=embeds.notice(f"Комната передана {member.mention}."), view=None
+        )
 
     async def _claim(self, inter: disnake.MessageInteraction) -> None:
         await inter.response.defer(ephemeral=True)
@@ -420,16 +505,13 @@ class VoiceRooms(commands.Cog):
             if await self.bot.db.get_room_by_owner(inter.guild.id, inter.author.id):
                 await self._reply(inter, "У тебя уже есть своя комната.", ok=False)
                 return
-            await self.bot.db.set_room_owner(channel.id, inter.author.id)
-            for kind in ("block", "mute"):
-                await self.bot.db.remove_room_member(channel.id, inter.author.id, kind)
-            await self._apply(channel, await self.bot.db.get_voice_room(channel.id))
+            await self._change_owner(channel, inter.author.id)
         await self._reply(inter, "Теперь комната твоя.")
 
     async def _picker(self, channel_id: int, guild, action: str) -> PickView:
         """Меню с отмеченными людьми из списка этой комнаты."""
         selected = []
-        if action != "kick":
+        if action not in ("kick", "give"):
             lists = await self.bot.db.get_room_lists(channel_id)
             members = (guild.get_member(i) for i in sorted(lists.get(action, ())))
             selected = [
@@ -439,7 +521,10 @@ class VoiceRooms(commands.Cog):
         return PickView(self, action, PICKS[action], selected)
 
     async def on_pick(self, inter: disnake.MessageInteraction, action: str, user_ids: list[int]) -> None:
-        """user_ids: для списков это весь новый список, для «Выгнать» те, кого выгнать."""
+        """user_ids: для списков это весь новый список, для «Выгнать» и «Передать» выбранные."""
+        if action == "give":
+            await self._give(inter, user_ids)
+            return
         if await self._room_of_owner(inter) is None:
             return
         await inter.response.defer()
@@ -500,7 +585,7 @@ class VoiceRooms(commands.Cog):
 
             failed = False
             try:
-                await self._apply(channel, room)
+                await self._apply(channel, room, leaving=to_disconnect)
                 for member in to_disconnect:
                     await member.move_to(None)
             except disnake.HTTPException:
@@ -562,6 +647,7 @@ class VoiceRooms(commands.Cog):
             if room is None:
                 return "Комната уже не твоя."
             await self.bot.db.set_room_locked(channel.id, not preset["is_open"])
+            await self.bot.db.set_room_hidden(channel.id, bool(preset["is_hidden"]))
             await self.bot.db.replace_room_lists(channel.id, preset["lists"])
             room = await self.bot.db.get_voice_room(channel.id)
             try:
@@ -607,7 +693,7 @@ class VoiceRooms(commands.Cog):
             return
         await self.bot.db.save_preset(
             guild_id, user_id, name, channel.name, channel.user_limit,
-            not room["locked"], await self.bot.db.get_room_lists(channel.id),
+            not room["locked"], await self.bot.db.get_room_lists(channel.id), bool(room["hidden"]),
         )
         saved = next(p for p in await self.bot.db.get_presets(guild_id, user_id) if p["name"] == name)
         embed, view = await self._preset_menu(guild_id, user_id, saved["id"], "Набор сохранён.")

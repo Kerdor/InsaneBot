@@ -6,6 +6,7 @@ from disnake.ext import commands
 
 from bot.core import config
 from bot.core.database import Database
+from bot.ui import emojis
 from bot.ui.settings import SettingsRegistry
 from bot.ui.top import TopRegistry
 
@@ -14,6 +15,10 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("insanebot")
+# шум disnake: огромная служебная строка о подключении к шлюзу (ошибки остаются)
+logging.getLogger("disnake.gateway").setLevel(logging.WARNING)
+# боту не нужно играть звук, поэтому предупреждение про PyNaCl и dave.py лишнее
+disnake.VoiceClient.warn_nacl = disnake.VoiceClient.warn_dave = False
 
 
 class InsaneBot(commands.InteractionBot):
@@ -54,3 +59,4 @@ class InsaneBot(commands.InteractionBot):
 
     async def on_ready(self):
         log.info("Бот запущен как %s (id=%s)", self.user, self.user.id)
+        await emojis.load(self)
