@@ -269,6 +269,8 @@ class VoiceRating(commands.Cog):
         """Один проход: пишет минуту всем в голосе. Возвращает число людей."""
         day = period_starts()["today"]
         rows: list[tuple] = []
+        channel_rows: list[tuple] = []
+        rooms = {row["channel_id"] for row in await self.bot.db.get_voice_rooms()}
         for guild in self.bot.guilds:
             ignored = await self.ignored(guild.id)
             solo, deaf, listen = await self.weights(guild.id)
@@ -282,8 +284,10 @@ class VoiceRating(commands.Cog):
                 for member, kind in classify_members(channel):
                     split = (int(kind == k) for k in ("full", "solo", "deaf", "listen"))
                     rows.append((guild.id, member.id, day, *split, points[kind]))
+                    key = 0 if channel.id in rooms else channel.id  # 0 = личные комнаты
+                    channel_rows.append((guild.id, key, member.id, day, points[kind]))
         if rows:
-            await self.bot.db.add_voice_minutes(rows)
+            await self.bot.db.add_voice_minutes(rows, channel_rows)
         return len(rows)
 
 

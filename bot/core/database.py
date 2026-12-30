@@ -169,6 +169,35 @@ class Database:
             )
             """
         )
+        # то же по каналам; channel_id 0 = все личные комнаты (они временные)
+        for table, fields in (
+            ("voice_channel_daily", "points INTEGER NOT NULL, real INTEGER NOT NULL"),
+            ("message_channel_daily", "count INTEGER NOT NULL"),
+        ):
+            await self.conn.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    guild_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    day TEXT NOT NULL,
+                    {fields},
+                    PRIMARY KEY (guild_id, day, channel_id, user_id)
+                )
+                """
+            )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS emoji_daily (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, day, emoji, user_id)
+            )
+            """
+        )
         await self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS message_daily (
@@ -641,7 +670,7 @@ class Database:
 
     # ---------- рейтинг по голосу ----------
 
-    async def add_voice_minutes(self, rows: list[tuple]) -> None:
+    async def add_voice_minutes(self, rows: list[tuple], channel_rows: list[tuple]) -> None:
         """Строки (guild_id, user_id, day, minutes, solo, deaf, listen, points) прибавляются к дню."""
         await self.conn.executemany(
             """
@@ -655,6 +684,16 @@ class Database:
                 points = points + excluded.points
             """,
             rows,
+        )
+        # (guild_id, channel_id, user_id, day, points): по каналам, real = одна минута
+        await self.conn.executemany(
+            """
+            INSERT INTO voice_channel_daily (guild_id, channel_id, user_id, day, points, real)
+            VALUES (?, ?, ?, ?, ?, 1)
+            ON CONFLICT (guild_id, day, channel_id, user_id) DO UPDATE SET
+                points = points + excluded.points, real = real + 1
+            """,
+            channel_rows,
         )
         await self.conn.commit()
 
@@ -712,13 +751,30 @@ class Database:
 
     # ---------- счётчик сообщений ----------
 
-    async def add_message_count(self, guild_id: int, user_id: int, day: str) -> None:
+    async def add_message_count(
+        self, guild_id: int, user_id: int, day: str, channel_id: int, emojis: list[str]
+    ) -> None:
         await self.conn.execute(
             """
             INSERT INTO message_daily (guild_id, user_id, day, count) VALUES (?, ?, ?, 1)
             ON CONFLICT (guild_id, user_id, day) DO UPDATE SET count = count + 1
             """,
             (guild_id, user_id, day),
+        )
+        await self.conn.execute(
+            """
+            INSERT INTO message_channel_daily (guild_id, channel_id, user_id, day, count)
+            VALUES (?, ?, ?, ?, 1)
+            ON CONFLICT (guild_id, day, channel_id, user_id) DO UPDATE SET count = count + 1
+            """,
+            (guild_id, channel_id, user_id, day),
+        )
+        await self.conn.executemany(
+            """
+            INSERT INTO emoji_daily (guild_id, user_id, day, emoji, count) VALUES (?, ?, ?, ?, 1)
+            ON CONFLICT (guild_id, day, emoji, user_id) DO UPDATE SET count = count + 1
+            """,
+            [(guild_id, user_id, day, emoji) for emoji in emojis],
         )
         await self.conn.commit()
 
