@@ -146,6 +146,40 @@ class Database:
         await self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_voice_daily_day ON voice_daily (guild_id, day)"
         )
+        # веса минут: minutes = обычные, solo/deaf/listen = реальное время по видам,
+        # points = засчитанное в сотых долях минуты (вес применяется в момент записи)
+        async with self.conn.execute("PRAGMA table_info(voice_daily)") as cur:
+            columns = [row["name"] for row in await cur.fetchall()]
+        if "points" not in columns:
+            await self.conn.commit()
+            await self.conn.execute("BEGIN")  # колонки и перенос старых минут: всё или ничего
+            for column in ("solo", "deaf", "listen", "points"):
+                await self.conn.execute(
+                    f"ALTER TABLE voice_daily ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                )
+            await self.conn.execute("UPDATE voice_daily SET points = minutes * 100")
+            await self.conn.commit()
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_weights (
+                guild_id INTEGER PRIMARY KEY,
+                solo INTEGER NOT NULL,
+                deaf INTEGER NOT NULL,
+                listen INTEGER NOT NULL
+            )
+            """
+        )
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS message_daily (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id, day)
+            )
+            """
+        )
         await self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS voice_rating_ignored (
@@ -607,12 +641,18 @@ class Database:
 
     # ---------- рейтинг по голосу ----------
 
-    async def add_voice_minutes(self, rows: list[tuple[int, int, str]]) -> None:
-        """Каждой строке (guild_id, user_id, day) прибавляет одну минуту."""
+    async def add_voice_minutes(self, rows: list[tuple]) -> None:
+        """Строки (guild_id, user_id, day, minutes, solo, deaf, listen, points) прибавляются к дню."""
         await self.conn.executemany(
             """
-            INSERT INTO voice_daily (guild_id, user_id, day, minutes) VALUES (?, ?, ?, 1)
-            ON CONFLICT (guild_id, user_id, day) DO UPDATE SET minutes = minutes + 1
+            INSERT INTO voice_daily (guild_id, user_id, day, minutes, solo, deaf, listen, points)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (guild_id, user_id, day) DO UPDATE SET
+                minutes = minutes + excluded.minutes,
+                solo = solo + excluded.solo,
+                deaf = deaf + excluded.deaf,
+                listen = listen + excluded.listen,
+                points = points + excluded.points
             """,
             rows,
         )
@@ -621,34 +661,83 @@ class Database:
     async def get_voice_totals(
         self, guild_id: int, user_id: int, today: str, week: str, month: str
     ) -> dict[str, int]:
-        """Минуты участника: сегодня, с даты week, с даты month и за всё время."""
+        """Засчитанные минуты по периодам и "real": всё реальное время в голосе."""
         async with self.conn.execute(
             """
             SELECT
-                COALESCE(SUM(CASE WHEN day >= ? THEN minutes END), 0) AS today,
-                COALESCE(SUM(CASE WHEN day >= ? THEN minutes END), 0) AS week,
-                COALESCE(SUM(CASE WHEN day >= ? THEN minutes END), 0) AS month,
-                COALESCE(SUM(minutes), 0) AS total
+                COALESCE(SUM(CASE WHEN day >= ? THEN points END), 0) / 100 AS today,
+                COALESCE(SUM(CASE WHEN day >= ? THEN points END), 0) / 100 AS week,
+                COALESCE(SUM(CASE WHEN day >= ? THEN points END), 0) / 100 AS month,
+                COALESCE(SUM(points), 0) / 100 AS total,
+                COALESCE(SUM(minutes + solo + deaf + listen), 0) AS real
             FROM voice_daily WHERE guild_id = ? AND user_id = ?
             """,
             (today, week, month, guild_id, user_id),
         ) as cur:
             row = await cur.fetchone()
-        return {"today": row["today"], "week": row["week"], "month": row["month"], "total": row["total"]}
+        return {key: row[key] for key in ("today", "week", "month", "total", "real")}
 
     async def get_voice_ranking(self, guild_id: int, since_day: str | None) -> list[tuple[int, int]]:
-        """[(user_id, минуты)] по убыванию; since_day: с этой даты включительно, None = всё время."""
+        """[(user_id, засчитанные минуты)] по убыванию; since_day: с даты, None = всё время."""
         async with self.conn.execute(
             """
-            SELECT user_id, SUM(minutes) AS total FROM voice_daily
+            SELECT user_id, SUM(points) AS total FROM voice_daily
             WHERE guild_id = ? AND day >= ?
-            GROUP BY user_id HAVING total > 0
+            GROUP BY user_id HAVING total >= 100
             ORDER BY total DESC, user_id
             """,
             (guild_id, since_day or ""),
         ) as cur:
             rows = await cur.fetchall()
-        return [(row["user_id"], row["total"]) for row in rows]
+        return [(row["user_id"], row["total"] // 100) for row in rows]
+
+    async def get_voice_weights(self, guild_id: int) -> tuple[int, int, int] | None:
+        """(solo, deaf, listen) в сотых долях или None, если не меняли."""
+        async with self.conn.execute(
+            "SELECT solo, deaf, listen FROM voice_weights WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return (row["solo"], row["deaf"], row["listen"]) if row else None
+
+    async def set_voice_weights(self, guild_id: int, solo: int, deaf: int, listen: int) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO voice_weights (guild_id, solo, deaf, listen) VALUES (?, ?, ?, ?)
+            ON CONFLICT (guild_id) DO UPDATE SET
+                solo = excluded.solo, deaf = excluded.deaf, listen = excluded.listen
+            """,
+            (guild_id, solo, deaf, listen),
+        )
+        await self.conn.commit()
+
+    # ---------- счётчик сообщений ----------
+
+    async def add_message_count(self, guild_id: int, user_id: int, day: str) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO message_daily (guild_id, user_id, day, count) VALUES (?, ?, ?, 1)
+            ON CONFLICT (guild_id, user_id, day) DO UPDATE SET count = count + 1
+            """,
+            (guild_id, user_id, day),
+        )
+        await self.conn.commit()
+
+    async def get_message_totals(
+        self, guild_id: int, user_id: int, today: str, week: str, month: str
+    ) -> dict[str, int]:
+        async with self.conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN day >= ? THEN count END), 0) AS today,
+                COALESCE(SUM(CASE WHEN day >= ? THEN count END), 0) AS week,
+                COALESCE(SUM(CASE WHEN day >= ? THEN count END), 0) AS month,
+                COALESCE(SUM(count), 0) AS total
+            FROM message_daily WHERE guild_id = ? AND user_id = ?
+            """,
+            (today, week, month, guild_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return {key: row[key] for key in ("today", "week", "month", "total")}
 
     async def add_rating_ignored(self, guild_id: int, channel_id: int) -> None:
         await self.conn.execute(

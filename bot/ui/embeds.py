@@ -1013,20 +1013,27 @@ def _minutes(total: int) -> str:
     return fmt_duration(total * 60) if total else "0 мин"
 
 
-def profile_card(member, *, voice: dict) -> disnake.Embed:
-    """/profile: voice = {'today', 'week', 'month', 'total'} в минутах."""
+def profile_card(member, *, voice: dict, messages: dict) -> disnake.Embed:
+    """/profile: voice = {'today', 'week', 'month', 'total', 'real'} в минутах,
+    messages = {'today', 'week', 'month', 'total'} в штуках."""
+    periods = (("Сегодня", "today"), ("7 дней", "week"), ("30 дней", "month"))
     lines = [f"### {member.mention}"]
     if member.joined_at:
         lines.append(f"-# на сервере с {ts(member.joined_at, 'D')}")
     lines += [
         "",
-        f"-# {ICONS['voice']} В голосе всего",
+        f"-# {ICONS['voice']} В голосе засчитано",
         f"### {_minutes(voice['total'])}",
+        f"-# всего просидел: {_minutes(voice['real'])}",
+        "```",
+        *(f"{label:<10}{_minutes(voice[key])}" for label, key in periods),
+        "```",
+        "-# 💬 Сообщений",
+        f"### {messages['total']}",
+        "```",
+        *(f"{label:<10}{messages[key]}" for label, key in periods),
         "```",
     ]
-    for label, key in (("Сегодня", "today"), ("7 дней", "week"), ("30 дней", "month")):
-        lines.append(f"{label:<10}{_minutes(voice[key])}")
-    lines.append("```")
     embed = _embed("info", description=_fit("\n".join(lines)))
     embed.set_thumbnail(url=member.display_avatar.url)
     return embed

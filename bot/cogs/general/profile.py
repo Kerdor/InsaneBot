@@ -8,7 +8,7 @@ Inter = disnake.ApplicationCommandInteraction
 
 
 class Profile(commands.Cog):
-    """/profile: карточка участника. Сейчас только блок «Голос», остальные добавятся позже."""
+    """/profile: карточка участника. Блоки «Голос» и «Сообщения»."""
 
     def __init__(self, bot: commands.InteractionBot):
         self.bot = bot
@@ -31,7 +31,12 @@ class Profile(commands.Cog):
         voice = await self.bot.db.get_voice_totals(
             inter.guild.id, member.id, starts["today"], starts["week"], starts["month"]
         )
-        await inter.response.send_message(embed=embeds.profile_card(member, voice=voice))
+        messages = await self.bot.db.get_message_totals(
+            inter.guild.id, member.id, starts["today"], starts["week"], starts["month"]
+        )
+        await inter.response.send_message(
+            embed=embeds.profile_card(member, voice=voice, messages=messages)
+        )
 
 
 def setup(bot: commands.InteractionBot):

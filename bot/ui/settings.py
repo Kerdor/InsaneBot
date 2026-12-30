@@ -44,6 +44,7 @@ PAGE_ICONS = {
     ("logs", "watch"): "show",
     ("moderation", "appeals"): "appeals",
     ("voice", "rating_ignore"): "block",
+    ("voice", "weights"): "limit",
     ("voice", "rating_panel"): "trophy",
     ("voice", "rooms"): "plus",
     ("tickets", "tickets"): "tickets",
@@ -61,7 +62,7 @@ CATEGORIES = {
 CATEGORY_HINTS = {
     "logs": "что писать и что пропускать",
     "moderation": "апелляции",
-    "voice": "рейтинг, витрина и комнаты",
+    "voice": "рейтинг, веса, витрина и комнаты",
     "tickets": "канал и поддержка",
 }
 
