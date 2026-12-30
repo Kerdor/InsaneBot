@@ -5,19 +5,26 @@
 2. В __init__ своего cog'а: bot.settings.register(МояСтраница(...)).
 Категория страницы должна быть в CATEGORIES ниже; пустые категории в меню не показываются.
 
+Панель собрана на Components V2 (стиль в ui/layout.py). disnake не умеет класть
+такие компоненты во View, поэтому Panel сам хранит свои кнопки и меню, а нажатия
+ему передаёт cogs/general/settings.py по custom_id "set:<панель>:<номер>".
+Страницам это не видно: они по-прежнему отдают строки и элементы с номерами рядов.
+
 Безопасность: панель эфемерная (видит только открывший), на каждое нажатие
 заново проверяется право «Управление сервером» и то, что нажимает владелец панели.
 Названия каналов и ролей в панели не пишем текстом, только упоминаниями (<#id>, <@&id>).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import secrets
 from typing import Awaitable, Callable, Iterable
 
 import disnake
 from disnake import ui
 
-from bot.ui import embeds
+from bot.ui import embeds, emojis, layout
 
 log = logging.getLogger("insanebot.settings")
 
@@ -27,7 +34,22 @@ MAX_SHOWN = 40       # сколько каналов или ролей пока�
 # ряды компонентов: у сообщения их максимум 5
 SELECT_ROW, EXTRA_ROW, SWITCH_ROW, NAV_ROW = 0, 1, 2, 3
 
-# категории меню: ключ -> (название, иконка)
+# значки страниц: (категория, ключ) -> имя из ui/emojis.py. Нет здесь: берётся Page.icon
+PAGE_ICONS = {
+    ("logs", "overview"): "overview",
+    ("logs", "switches"): "bell",
+    ("logs", "chat_ignore"): "chatoff",
+    ("logs", "voice_ignore"): "mute",
+    ("logs", "danger"): "warn",
+    ("logs", "watch"): "show",
+    ("moderation", "appeals"): "appeals",
+    ("voice", "rating_ignore"): "block",
+    ("voice", "rating_panel"): "trophy",
+    ("voice", "rooms"): "plus",
+    ("tickets", "tickets"): "tickets",
+}
+
+# категории меню: ключ -> (название, запасная иконка). Свой значок зовётся как ключ
 CATEGORIES = {
     "logs": ("Логи", "🧾"),
     "moderation": ("Модерация", "🛡️"),
@@ -51,7 +73,7 @@ class HandlerSelect(ui.StringSelect):
         self._handler = handler
 
     async def callback(self, inter: disnake.MessageInteraction):
-        await self._handler(inter, list(self.values))
+        await self._handler(inter, list(self.values or []))  # пусто = None
 
 
 class HandlerChannelSelect(ui.ChannelSelect):
@@ -60,7 +82,7 @@ class HandlerChannelSelect(ui.ChannelSelect):
         self._handler = handler
 
     async def callback(self, inter: disnake.MessageInteraction):
-        await self._handler(inter, list(self.values))
+        await self._handler(inter, list(self.values or []))  # пусто = None
 
 
 class HandlerRoleSelect(ui.RoleSelect):
@@ -69,7 +91,7 @@ class HandlerRoleSelect(ui.RoleSelect):
         self._handler = handler
 
     async def callback(self, inter: disnake.MessageInteraction):
-        await self._handler(inter, list(self.values))
+        await self._handler(inter, list(self.values or []))  # пусто = None
 
 
 class HandlerButton(ui.Button):
@@ -101,9 +123,15 @@ class Page:
         return []
 
 
+def page_icon(page: Page):
+    name = PAGE_ICONS.get((page.category, page.key))
+    return emojis.get(name) if name else page.icon
+
+
 class SettingsRegistry:
     def __init__(self):
         self._pages: dict[str, dict[str, Page]] = {}
+        self.panels: dict[str, Panel] = {}  # открытые панели по их токену
 
     def register(self, page: Page) -> None:
         """Повторная регистрация с тем же ключом заменяет страницу (перезагрузка cog'а)."""
@@ -123,56 +151,65 @@ class SettingsRegistry:
 
 
 # ---------- панель ----------
-class Panel(ui.View):
+class Panel:
     """Три уровня: главная (категории) -> категория (страницы) -> страница."""
 
     def __init__(self, bot, owner_id: int, guild: disnake.Guild):
-        super().__init__(timeout=PANEL_TIMEOUT)
         self.bot = bot
         self.owner_id = owner_id
         self.guild = guild
         self.state: dict[str, dict] = {}  # временное состояние страниц (например, номер листа)
         self.origin: disnake.Interaction | None = None  # чем править сообщение при таймауте
+        self.token = secrets.token_hex(8)
+        self._items: dict[str, ui.Item] = {}  # custom_id -> элемент текущего экрана
+        self._added: list[ui.Item] = []
+        self._seq = 0  # номера не повторяются: нажатие на старом экране не попадёт в новую кнопку
+        self._screen: tuple = ("", [], None)
+        self._timer: asyncio.Task | None = None
 
     # ----- построение экрана -----
+    def add_item(self, item: ui.Item) -> None:
+        self._added.append(item)
+
     async def build(
         self,
         category: str | None = None,
         page: Page | None = None,
         note: str | None = None,
-    ) -> disnake.Embed:
-        """Пересобирает элементы панели и возвращает эмбед для текущего экрана."""
-        self.clear_items()
+    ) -> list:
+        """Собирает элементы и возвращает компоненты для текущего экрана."""
+        self._added = []
         registry: SettingsRegistry = self.bot.settings
         if page is not None:
             category = page.category
             lines = await page.render(self)
-            for item in await page.items(self):
+            items = await page.items(self)
+            self._add_back(lambda inter: self.go(inter, category=category))
+            for item in items:
                 self.add_item(item)
             self._add_page_switcher(category, current=page)
-            self._add_back(lambda inter: self.go(inter, category=category))
-            return embeds.settings_panel(page.title, lines, icon=page.icon, note=note)
+            return self._assemble(f"{page_icon(page)} {page.title}", lines, note)
         if category is not None and registry.pages(category):
-            title, icon = CATEGORIES[category]
-            pages = registry.pages(category)
+            title, _ = CATEGORIES[category]
             lines = []
-            for p in pages:
-                lines.append(f"**{p.icon} {p.title}**")
+            for p in registry.pages(category):
+                lines.append(f"**{page_icon(p)} {p.title}**")
                 if p.summary:
                     lines.append(f"-# {p.summary}")
             self._add_page_switcher(category, current=None)
             self._add_back(lambda inter: self.go(inter))
-            return embeds.settings_panel(title, lines, icon=icon, note=note)
+            return self._assemble(f"{emojis.get(category)} {title}", lines, note)
         # главная
-        cats = registry.categories()
         lines = ["-# Выбери раздел в меню ниже", ""]
         options = []
-        for key, title, icon in cats:
+        for key, title, _ in registry.categories():
             names = ", ".join(p.title for p in registry.pages(key))
             hint = CATEGORY_HINTS.get(key)
-            lines.append(f"{icon} **{title}**" + (f" · {hint}" if hint else ""))
+            lines.append(f"{emojis.get(key)} **{title}**" + (f" · {hint}" if hint else ""))
             options.append(
-                disnake.SelectOption(label=title, value=key, emoji=icon, description=names[:100])
+                disnake.SelectOption(
+                    label=title, value=key, emoji=emojis.get(key), description=names[:100]
+                )
             )
         if options:
             self.add_item(
@@ -182,14 +219,41 @@ class Panel(ui.View):
             )
         else:
             lines.append("Настроек пока нет.")
-        return embeds.settings_panel("Настройки", lines, icon="⚙️", note=note)
+        return self._assemble(f"{emojis.get('settings')} Настройки", lines, note)
+
+    def _assemble(self, title: str, lines: list[str], note: str | None) -> list:
+        """Раздаёт элементам custom_id, раскладывает по рядам и заворачивает в блок."""
+        items: dict[str, ui.Item] = {}
+        rows: dict[int, list[ui.Item]] = {}
+        for item in self._added:
+            self._seq += 1
+            item.custom_id = f"set:{self.token}:{self._seq}"
+            emoji = getattr(item, "emoji", None)
+            if emoji is not None and str(emoji) in emojis.SWAP:
+                item.emoji = emojis.get(emojis.SWAP[str(emoji)])
+            items[item.custom_id] = item
+            rows.setdefault(item.row or 0, []).append(item)
+        self._items = items
+        self._screen = (title, lines, note)
+        return self._draw(title, lines, note, [ui.ActionRow(*rows[r]) for r in sorted(rows)])
+
+    def _draw(self, title: str, lines: list[str], note: str | None, rows: list) -> list:
+        children = [layout.title(title)]
+        if note:  # результат последнего действия, цитатой сверху
+            children.append(layout.text(embeds.quote(emojis.restyle(note))))
+        body = emojis.restyle("\n".join(lines))
+        if body.strip():
+            children.append(layout.text(body[:3500]))  # лимит Discord: 4000 на сообщение
+        if rows:
+            children += [layout.line(), *rows]
+        return [layout.block(*children)]
 
     def _add_page_switcher(self, category: str, current: Page | None) -> None:
         options = [
             disnake.SelectOption(
                 label=p.title,
                 value=p.key,
-                emoji=p.icon,
+                emoji=page_icon(p),
                 description=(p.summary or None) and p.summary[:100],
                 default=current is not None and p.key == current.key,
             )
@@ -228,10 +292,36 @@ class Panel(ui.View):
         note: str | None = None,
     ) -> None:
         """Перерисовывает панель на месте (правит то же сообщение)."""
-        embed = await self.build(category, page, note)
-        await inter.response.edit_message(embed=embed, view=self)
+        components = await self.build(category, page, note)
+        await inter.response.edit_message(
+            components=components, allowed_mentions=disnake.AllowedMentions.none()
+        )
 
-    # ----- безопасность и жизненный цикл -----
+    # ----- нажатия, безопасность и жизненный цикл -----
+    def open(self) -> None:
+        """Начинает слушать нажатия. Вызывать после отправки панели."""
+        self.bot.settings.panels[self.token] = self
+        self._restart_timer()
+
+    def _restart_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = asyncio.create_task(self._expire())
+
+    async def handle(self, inter: disnake.MessageInteraction) -> None:
+        item = self._items.get(inter.component.custom_id)
+        try:
+            if not await self.interaction_check(inter):
+                return
+            if item is None:  # двойное нажатие: экран уже другой
+                await inter.response.defer()
+                return
+            self._restart_timer()
+            item.refresh_state(inter)  # кладёт в меню выбранные значения
+            await item.callback(inter)
+        except Exception as error:
+            await self.on_error(error, inter)
+
     async def interaction_check(self, inter: disnake.MessageInteraction) -> bool:
         # права проверяем при каждом нажатии: роль могли снять, пока панель открыта
         allowed = inter.author.id == self.owner_id and inter.permissions.manage_guild
@@ -244,15 +334,20 @@ class Panel(ui.View):
         self.origin = inter
         return True
 
-    async def on_timeout(self) -> None:
+    async def _expire(self) -> None:
+        await asyncio.sleep(PANEL_TIMEOUT)
+        self.bot.settings.panels.pop(self.token, None)
         if self.origin is None:
             return
-        try:
-            await self.origin.edit_original_message(view=None)
+        try:  # тот же экран, но без меню и кнопок
+            await self.origin.edit_original_message(
+                components=self._draw(*self._screen, []),
+                allowed_mentions=disnake.AllowedMentions.none(),
+            )
         except disnake.HTTPException:
             pass  # сообщение закрыто или токен устарел: убирать нечего
 
-    async def on_error(self, error: Exception, item: ui.Item, inter: disnake.MessageInteraction) -> None:
+    async def on_error(self, error: Exception, inter: disnake.MessageInteraction) -> None:
         log.exception("Ошибка в панели /settings", exc_info=error)
         self.bot.dispatch("system_error", "панель /settings", error, inter)
         embed = embeds.error("Что-то пошло не так. Я уже записал ошибку в лог.")

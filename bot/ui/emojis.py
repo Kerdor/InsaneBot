@@ -13,7 +13,18 @@ FALLBACK = {
     "lock": "🔒", "unlock": "🔓", "show": "👁️", "hide": "🙈", "rename": "✏️",
     "limit": "👥", "allow": "✅", "block": "⛔", "kick": "👢", "mute": "🔇",
     "give": "🤝", "claim": "👑", "presets": "💾",
+    # разделы и страницы /settings
+    "logs": "🧾", "moderation": "🛡️", "voice": "🔊", "tickets": "🎫", "settings": "⚙️",
+    "overview": "🗂️", "bell": "🔔", "chatoff": "🙈", "appeals": "⚖️", "trophy": "🏆",
+    # кнопки и статусы
+    "plus": "➕", "yes": "✅", "no": "⛔", "warn": "⚠️", "refresh": "🔄", "trash": "🗑️",
+    "prev": "◀️", "next": "▶️", "back": "↩️",
+    "medal1": "🥇", "medal2": "🥈", "medal3": "🥉",
 }
+# обычные эмодзи, которые в панелях заменяются на свои прямо в тексте и на кнопках
+SWAP = {FALLBACK[name]: name for name in (
+    "plus", "yes", "no", "warn", "refresh", "trash", "prev", "next", "back"
+)}
 _loaded: dict[str, disnake.Emoji] = {}
 
 
@@ -35,3 +46,10 @@ async def load(bot) -> None:
 def get(name: str) -> disnake.Emoji | str:
     """Годится и для кнопки (emoji=...), и для вставки в текст через f-строку."""
     return _loaded.get(f"ib_{name}", FALLBACK[name])
+
+
+def restyle(text: str) -> str:
+    """Меняет обычные эмодзи из SWAP на свои. Только для текста самого бота."""
+    for char, name in SWAP.items():
+        text = text.replace(char, str(get(name)))
+    return text

@@ -9,10 +9,13 @@ from disnake import ui
 
 from bot.ui import embeds
 
+ACCENT = 0xE0243F  # алая, как тень у значков
 
-def block(*children, kind: str = "info") -> ui.Container:
-    """Блок с цветной полосой слева."""
-    return ui.Container(*children, accent_colour=disnake.Colour(embeds.PALETTE[kind]))
+
+def block(*children, kind: str | None = None) -> ui.Container:
+    """Блок с цветной полосой слева: фирменной или по смыслу из embeds.PALETTE."""
+    colour = embeds.PALETTE[kind] if kind else ACCENT
+    return ui.Container(*children, accent_colour=disnake.Colour(colour))
 
 
 def title(text: str) -> ui.TextDisplay:
