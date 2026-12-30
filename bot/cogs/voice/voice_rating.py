@@ -288,6 +288,9 @@ class VoiceRating(commands.Cog):
                     channel_rows.append((guild.id, key, member.id, day, points[kind]))
         if rows:
             await self.bot.db.add_voice_minutes(rows, channel_rows)
+            levels = self.bot.get_cog("Levels")
+            if levels is not None:
+                await levels.add_voice([(g, u, points) for g, _, u, _, points in channel_rows])
         return len(rows)
 
 

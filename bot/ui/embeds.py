@@ -1013,14 +1013,20 @@ def _minutes(total: int) -> str:
     return fmt_duration(total * 60) if total else "0 мин"
 
 
-def profile_card(member, *, voice: dict, messages: dict) -> disnake.Embed:
+def profile_card(member, *, voice: dict, messages: dict, level: tuple) -> disnake.Embed:
     """/profile: voice = {'today', 'week', 'month', 'total', 'real'} в минутах,
-    messages = {'today', 'week', 'month', 'total'} в штуках."""
+    messages = {'today', 'week', 'month', 'total'} в штуках,
+    level = (уровень, XP на этом уровне, XP до следующего)."""
+    number, have, need = level
+    filled = min(10, have * 10 // need)
     periods = (("Сегодня", "today"), ("7 дней", "week"), ("30 дней", "month"))
     lines = [f"### {member.mention}"]
     if member.joined_at:
         lines.append(f"-# на сервере с {ts(member.joined_at, 'D')}")
     lines += [
+        "",
+        f"### Уровень {number}",
+        f"`{'█' * filled}{'░' * (10 - filled)}` {have} / {need} XP",
         "",
         f"-# {ICONS['voice']} В голосе засчитано",
         f"### {_minutes(voice['total'])}",

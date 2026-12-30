@@ -198,6 +198,41 @@ class Database:
             )
             """
         )
+        # XP в сотых долях. При создании таблицы старое время в голосе идёт в зачёт (10 XP за минуту)
+        async with self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_xp'"
+        ) as cur:
+            has_xp = await cur.fetchone() is not None
+        if not has_xp:
+            await self.conn.commit()
+            await self.conn.execute("BEGIN")  # таблица и перенос: всё или ничего
+            await self.conn.execute(
+                """
+                CREATE TABLE user_xp (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    xp INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+                """
+            )
+            await self.conn.execute(
+                """
+                INSERT INTO user_xp (guild_id, user_id, xp)
+                SELECT guild_id, user_id, SUM(points) * 10 FROM voice_daily
+                GROUP BY guild_id, user_id
+                """
+            )
+            await self.conn.commit()
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS xp_config (
+                guild_id INTEGER PRIMARY KEY,
+                voice INTEGER NOT NULL,
+                message INTEGER NOT NULL
+            )
+            """
+        )
         await self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS message_daily (
@@ -746,6 +781,44 @@ class Database:
                 solo = excluded.solo, deaf = excluded.deaf, listen = excluded.listen
             """,
             (guild_id, solo, deaf, listen),
+        )
+        await self.conn.commit()
+
+    # ---------- XP и уровни ----------
+
+    async def add_xp(self, rows: list[tuple[int, int, int]]) -> None:
+        """Строки (guild_id, user_id, XP в сотых долях)."""
+        await self.conn.executemany(
+            """
+            INSERT INTO user_xp (guild_id, user_id, xp) VALUES (?, ?, ?)
+            ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = xp + excluded.xp
+            """,
+            rows,
+        )
+        await self.conn.commit()
+
+    async def get_xp(self, guild_id: int, user_id: int) -> int:
+        """Целые XP участника."""
+        async with self.conn.execute(
+            "SELECT xp FROM user_xp WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ) as cur:
+            row = await cur.fetchone()
+        return row["xp"] // 100 if row else 0
+
+    async def get_xp_rates(self, guild_id: int) -> tuple[int, int] | None:
+        async with self.conn.execute(
+            "SELECT voice, message FROM xp_config WHERE guild_id = ?", (guild_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return (row["voice"], row["message"]) if row else None
+
+    async def set_xp_rates(self, guild_id: int, voice: int, message: int) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO xp_config (guild_id, voice, message) VALUES (?, ?, ?)
+            ON CONFLICT (guild_id) DO UPDATE SET voice = excluded.voice, message = excluded.message
+            """,
+            (guild_id, voice, message),
         )
         await self.conn.commit()
 

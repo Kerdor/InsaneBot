@@ -48,6 +48,7 @@ PAGE_ICONS = {
     ("voice", "rating_panel"): "trophy",
     ("voice", "rooms"): "plus",
     ("tickets", "tickets"): "tickets",
+    ("levels", "xp"): "trophy",
 }
 
 # категории меню: ключ -> (название, запасная иконка). Свой значок зовётся как ключ
@@ -56,7 +57,10 @@ CATEGORIES = {
     "moderation": ("Модерация", "🛡️"),
     "voice": ("Голос", "🔊"),
     "tickets": ("Тикеты", "🎫"),
+    "levels": ("Уровни", "🏆"),
 }
+# у каких категорий свой значок называется иначе, чем ключ
+CATEGORY_ICONS = {"levels": "trophy"}
 
 # строка под названием категории на главном экране
 CATEGORY_HINTS = {
@@ -64,6 +68,7 @@ CATEGORY_HINTS = {
     "moderation": "апелляции",
     "voice": "рейтинг, веса, витрина и комнаты",
     "tickets": "канал и поддержка",
+    "levels": "опыт за голос и сообщения",
 }
 
 
@@ -199,17 +204,17 @@ class Panel:
                     lines.append(f"-# {p.summary}")
             self._add_page_switcher(category, current=None)
             self._add_back(lambda inter: self.go(inter))
-            return self._assemble(f"{emojis.get(category)} {title}", lines, note)
+            return self._assemble(f"{emojis.get(CATEGORY_ICONS.get(category, category))} {title}", lines, note)
         # главная
         lines = ["-# Выбери раздел в меню ниже", ""]
         options = []
         for key, title, _ in registry.categories():
             names = ", ".join(p.title for p in registry.pages(key))
             hint = CATEGORY_HINTS.get(key)
-            lines.append(f"{emojis.get(key)} **{title}**" + (f" · {hint}" if hint else ""))
+            lines.append(f"{emojis.get(CATEGORY_ICONS.get(key, key))} **{title}**" + (f" · {hint}" if hint else ""))
             options.append(
                 disnake.SelectOption(
-                    label=title, value=key, emoji=emojis.get(key), description=names[:100]
+                    label=title, value=key, emoji=emojis.get(CATEGORY_ICONS.get(key, key)), description=names[:100]
                 )
             )
         if options:

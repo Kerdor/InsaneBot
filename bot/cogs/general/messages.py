@@ -5,7 +5,7 @@
 
 Не считаются боты, вебхуки, системные сообщения, ветки тикетов и каналы из игнора
 рейтинга (/settings → Голос → Игнор рейтинга; игнор категории действует внутри).
-Защиты от накрутки тут нет: она появится вместе с уровнями.
+XP за сообщение начисляет cogs/levels (там же ограничение против спама).
 """
 import re
 
@@ -71,6 +71,9 @@ class MessageCounter(commands.Cog):
             channel_id,
             find_emojis(message.content, {e.id for e in message.guild.emojis}),
         )
+        levels = self.bot.get_cog("Levels")
+        if levels is not None:
+            await levels.add_message(message.guild.id, message.author.id)
 
 
 def setup(bot: commands.InteractionBot):
