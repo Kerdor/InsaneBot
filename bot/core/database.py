@@ -226,6 +226,15 @@ class Database:
             await self.conn.commit()
         await self.conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS profile_style (
+                user_id INTEGER PRIMARY KEY,
+                style TEXT NOT NULL,
+                color TEXT NOT NULL
+            )
+            """
+        )
+        await self.conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS xp_config (
                 guild_id INTEGER PRIMARY KEY,
                 voice INTEGER NOT NULL,
@@ -804,6 +813,36 @@ class Database:
         ) as cur:
             row = await cur.fetchone()
         return row["xp"] // 100 if row else 0
+
+    async def get_xp_above(self, guild_id: int, user_id: int) -> list[int] | None:
+        """ID тех, у кого XP больше. None, если у самого участника XP ещё нет."""
+        async with self.conn.execute(
+            "SELECT xp FROM user_xp WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ) as cur:
+            mine = await cur.fetchone()
+        if mine is None:
+            return None
+        async with self.conn.execute(
+            "SELECT user_id FROM user_xp WHERE guild_id = ? AND xp > ?", (guild_id, mine["xp"])
+        ) as cur:
+            return [row["user_id"] for row in await cur.fetchall()]
+
+    async def get_profile_style(self, user_id: int) -> tuple[str, str] | None:
+        async with self.conn.execute(
+            "SELECT style, color FROM profile_style WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return (row["style"], row["color"]) if row else None
+
+    async def set_profile_style(self, user_id: int, style: str, color: str) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO profile_style (user_id, style, color) VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET style = excluded.style, color = excluded.color
+            """,
+            (user_id, style, color),
+        )
+        await self.conn.commit()
 
     async def get_xp_rates(self, guild_id: int) -> tuple[int, int] | None:
         async with self.conn.execute(
